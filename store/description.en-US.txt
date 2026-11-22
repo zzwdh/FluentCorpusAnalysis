@@ -1,0 +1,18 @@
+FluentCorpusAnalysis is a native corpus analysis tool for Windows 11, built for language learning, teaching and research. Import local documents to examine word distributions, search words in context, explore collocations and compare patterns across corpora.
+
+Analysis runs on your device, with Chinese word segmentation and English Lemmatization. Switch instantly between Simplified Chinese and English while technical terms stay in English. A searchable offline glossary explains the tools and statistics with formulas, worked examples and links to reference material.
+
+Organize source documents, inspect the original text, filter results and export your findings in one workspace. Manage materials with folders and corpus sets, retain analysis settings and table layouts, and keep your current analysis state when changing the interface language.
+
+Features
+• Frequency: inspect word frequencies, Range, Tokens, Types, TTR and STTR.
+• KWIC and Plot: search words in context, sort and filter hits, examine their distribution and return to the source text.
+• NGram, Clusters and Collocates: explore repeated sequences, expressions around a node and word co-occurrence.
+• Keywords, Corpus Comparison and Chi-square: compare corpora and examine Keyness, effect sizes and statistical results.
+• Corpus management: import TXT, DOCX and PDFs with extractable text; drag in files or folders; manage metadata, dynamic subcorpora and watched folders.
+• Analysis settings: work with Stopwords, Query Lists, Token Regex, custom Chinese dictionaries and Headword mappings.
+• Export: save tables as CSV or XLSX and Plot graphics as SVG.
+• Bilingual help: open the offline glossary or use the ? beside a term to read explanations, formulas and examples.
+
+Privacy and diagnostics
+Corpus analysis does not require uploading your texts. Automatic error reporting is on by default; usage telemetry is off by default. You can turn each option off independently in Settings. Diagnostic data excludes corpus text, queries, file names and full paths.

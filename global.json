@@ -1,0 +1,8 @@
+{
+  "sdk": {
+    "version": "11.0.100",
+    "rollForward": "latestPatch",
+    "allowPrerelease": false,
+    "paths": ["$host$", "work/dotnet-sdk-11.0.100"]
+  }
+}

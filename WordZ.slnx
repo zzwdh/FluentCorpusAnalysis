@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WordZ.Core/WordZ.Core.csproj" />
+    <Project Path="src/WordZ.Application/WordZ.Application.csproj" />
+    <Project Path="src/WordZ.App/WordZ.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WordZ.Core.Tests/WordZ.Core.Tests.csproj" />
+    <Project Path="tests/WordZ.Application.Tests/WordZ.Application.Tests.csproj" />
+    <Project Path="tests/WordZ.Diagnostics.Tests/WordZ.Diagnostics.Tests.csproj" />
+  </Folder>
+</Solution>

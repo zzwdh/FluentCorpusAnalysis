@@ -1,0 +1,8 @@
+0.8.0
+• Added soft light, charcoal dark and high-contrast palettes, respecting Windows contrast colors when enabled.
+• Added reading sizes from 12 to 20 and comfortable or compact spacing for results, descriptions and source text.
+• Improved the distinction between selected rows, keyboard focus and search hits. The active source-text hit uses bold text and an underline.
+• Added a chart style panel for theme, color-vision-friendly and monochrome palettes, plot height, line width, label size, legends and ticks.
+• Histograms support independent or shared scales, with percentage or token position ticks and bin-frequency details.
+• Legends support query visibility and keyboard interaction. Plots show position details and open matching source text.
+• Grouped advanced analysis settings into collapsible sections, kept common inputs and run actions accessible in narrow windows, and saved chart display preferences automatically.

@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+artifacts/
+/dist/
+/work/
+.vs/
+*.user
+*.pfx
+TestResults/
+/verification/
+*.p12
+*.msix
+*.msixupload
