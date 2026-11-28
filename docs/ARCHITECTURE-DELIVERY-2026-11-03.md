@@ -6,7 +6,7 @@
 
 - 本次程序：`dist/CorpusAnalysis-WinUI-verified-20261103-174248-8db307eb/CorpusAnalysis.WinUI.exe`。必须保留同目录 DLL、PRI 和许可证。
 - 自动运行入口：`./eng/Run.ps1`；`-PrintPath` 可核对所选程序。
-- 最终验证摘要：summary.json（本地历史归档）。
+- 最终验证摘要：[summary.json](../verification/architecture/20261103-174248-8db307eb/summary.json)。
 - 架构边界：[ARCHITECTURE.md](ARCHITECTURE.md)；验证方法：[ARCHITECTURE-VALIDATION.md](ARCHITECTURE-VALIDATION.md)。
 - 整理前源码快照：`work/architecture-before-20261103-170344`；旧发布目录保留。
 

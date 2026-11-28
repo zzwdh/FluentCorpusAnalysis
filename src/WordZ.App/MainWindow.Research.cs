@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using WordZ.Core.Analysis;
 using WordZ.Core.Statistics;
@@ -24,8 +25,8 @@ public sealed partial class MainWindow
         _minFrequency = ResearchNumber(1, 1, int.MaxValue);
         _minRange = ResearchNumber(1, 0, int.MaxValue);
         _rangeUnit = new ComboBox { ItemsSource = new[] { "Documents", "Sentences" }, SelectedIndex = 0, Width = 100 };
-        _contextSize = ResearchNumber(55, 0, 10000);
-        _contextUnit = ResearchSelector(ContextUnit.Characters, 135);
+        _contextSize = ResearchNumber(ResearchParameters.Default.ContextSize, 0, 10000);
+        _contextUnit = ResearchSelector(ResearchParameters.Default.ContextUnit, 135);
         _itemSource = ResearchSelector(ResearchItemSource.Word, 135);
         _nodePosition = ResearchSelector(ClusterNodePosition.Anywhere, 145);
         _keywordDirection = ResearchSelector(KeywordDirection.Both, 135);
@@ -40,21 +41,29 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(_rangeUnit, L("最小 Range 按所选单位筛选。NormRange（句）和 NormRange（文件）的分母分别为非空句子数和文本数。", "Min Range uses the selected unit. NormRange (sentences) and NormRange (documents) use nonempty sentences and documents as their respective denominators."));
         var filters = new StackPanel { Spacing = 10 };
         var statistics = new StackPanel { Spacing = 10 };
-        if (route is not "kwic" and not "plot")
+        if (route is "ngram" or "cluster")
+        {
+            _rangeUnit.Width = 112;
+            controls.Children.Add(Labeled("Min Freq", _minFrequency));
+            controls.Children.Add(Labeled("Min Range", _minRange));
+            controls.Children.Add(Labeled("Range Unit", _rangeUnit));
+            if (route == "cluster") controls.Children.Add(Labeled("Node Position", _nodePosition));
+        }
+        else if (route is not "kwic" and not "plot")
         {
             filters.Children.Add(Horizontal(Labeled("Min Freq", _minFrequency), Labeled(route is "compare" or "keyword" ? "Min Range (documents)" : "Min Range", _minRange)));
             if (route is not "compare" and not "keyword") filters.Children.Add(Labeled("Range Unit", _rangeUnit));
         }
         if (route == "kwic")
         {
-            filters.Children.Add(Horizontal(Labeled("Context Size per Side", _contextSize), Labeled("Context Unit", _contextUnit)));
+            var sizeLabel = L("每侧语境长度", "Context Size per Side");
+            var unitLabel = L("语境单位", "Context Unit");
+            AutomationProperties.SetName(_contextSize, sizeLabel);
+            AutomationProperties.SetName(_contextUnit, unitLabel);
+            controls.Children.Add(Horizontal(Labeled(sizeLabel, _contextSize), Labeled(unitLabel, _contextUnit)));
         }
         if (route == "plot") filters.Children.Add(Labeled("Overlay Queries", _plotQueries));
-        if (route is "ngram" or "cluster")
-        {
-            if (route == "ngram") filters.Children.Add(Labeled("Open Slots", _openSlots));
-            else filters.Children.Add(Labeled("Node Position", _nodePosition));
-        }
+        if (route == "ngram") filters.Children.Add(Labeled("Open Slots", _openSlots));
         if (route is "compare" or "keyword")
         {
             controls.Children.Insert(0, Labeled("Item Source", _itemSource));
@@ -63,7 +72,7 @@ public sealed partial class MainWindow
             statistics.Children.Add(Horizontal(Labeled("Statistic", _likelihoodMeasure), Labeled("Max p", _pThreshold)));
             statistics.Children.Add(_bonferroni);
             statistics.Children.Add(BuildEffectControls());
-            var sequence = Horizontal(Labeled("N", _n), Labeled("Node Position", _nodePosition), Labeled("Open Slots", _openSlots));
+            var sequence = Horizontal(Labeled(SequenceLengthLabel, _n), Labeled("Node Position", _nodePosition), Labeled("Open Slots", _openSlots));
             var query = Horizontal(Labeled("Node Query", _query), Labeled("Search Mode", _searchMode));
             var window = Horizontal(Labeled("Left Window", _leftWindow), Labeled("Right Window", _rightWindow));
             filters.Children.Add(sequence); filters.Children.Add(query); filters.Children.Add(window); filters.Children.Add(_wholeWord);

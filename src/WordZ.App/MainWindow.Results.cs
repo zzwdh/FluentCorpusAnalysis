@@ -29,10 +29,11 @@ public sealed partial class MainWindow
     private StackPanel _tableHeader = null!;
     private Grid _tableGrid = null!;
     private List<int> _columnOrder = [];
+    private List<int> _layoutColumnOrder = [];
     private double[] _columnWidths = [];
     private long _columnDragGeneration;
     private long _lastHeaderDragTime = long.MinValue / 2;
-    private sealed record SavedColumnLayout(string[] Names, double[] Widths);
+    private sealed record SavedColumnLayout(string[] Names, double[] Widths, bool ShowSingleDocumentRange = false, bool AutoFit = false);
     private int _pageIndex;
     private int _sortColumn = -1;
     private bool _sortDescending = true;
@@ -41,28 +42,43 @@ public sealed partial class MainWindow
     private FrameworkElement _resultEmptyState = null!;
     private ScrollViewer? _resultScroller;
     private string? _restoredResultFilter;
+    private bool _showSingleDocumentRange;
     private bool _autoFitResultColumns;
     private double _resultViewportWidth;
+    private double _measuredResultFontSize = double.NaN;
+    private double[] _measuredResultColumnWidths = [];
     private Style? _evenResultRowStyle, _oddResultRowStyle, _kwicHitStyle;
     private double _maxResultFrequency;
     private sealed record ResultViewState(string Filter, int SortColumn, bool SortDescending, int PageIndex, KwicViewState? Kwic = null);
     private const int PageSize = 200;
+    private const double ResultCellPadding = 12;
+    private const double ResultHeaderActionPadding = 34;
+
+    private double VisibleResultColumnsWidth => _columnOrder.Sum(column => _columnWidths[column]);
 
     private void ShowTableResults(IReadOnlyList<ResultColumn> columns, IReadOnlyList<ResultRow> rows)
     {
         _motion.StopWithin(_resultHost);
         _resultHost.Children.Clear(); _columns = columns; _allRows = rows;
+        _resultViewportWidth = 0;
+        _measuredResultFontSize = double.NaN;
         _maxResultFrequency = _route == "frequency" && rows.Count > 0
-            ? Math.Max(1, rows.Max(row => Convert.ToDouble(row.Values[2], CultureInfo.InvariantCulture))) : 1;
+            ? Math.Max(1, rows is IFrequencyResultRows ? Convert.ToDouble(rows[0].Values[2], CultureInfo.InvariantCulture)
+                : rows.Max(row => Convert.ToDouble(row.Values[2], CultureInfo.InvariantCulture))) : 1;
         EnsureResultPresentationStyles();
         LoadColumnLayout();
+        if (_autoFitResultColumns && _route != "kwic") _columnWidths = GetMeasuredResultColumnWidths().ToArray();
         _sortColumn = -1; _sortDescending = true; _pageIndex = 0;
         ResetKwicView(rows);
         var root = new Grid { RowSpacing = 14 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _rowFilter = new TextBox { PlaceholderText = L("筛选结果中的词或文本", "Filter words or text in the results"), Width = 250 };
+        _rowFilter = new TextBox
+        {
+            PlaceholderText = _route is "ngram" or "cluster" ? L("筛选词串…", "Filter sequences…")
+                : L("筛选结果中的词或文本", "Filter words or text in the results")
+        };
         var filterControl = _rowFilter;
         AutomationProperties.SetName(_rowFilter, L("筛选当前结果", "Filter current results"));
         _rowFilter.TextChanged += (_, _) =>
@@ -83,7 +99,21 @@ public sealed partial class MainWindow
         exportMenu.Items.Add(StudioMenuItem(L("所选行 · Excel", "Selected Rows · Excel"), () => ExportSelectedResultsAsync(true)));
         var export = new DropDownButton { Content = L("导出", "Export"), Flyout = exportMenu, MinHeight = 34 };
         var moreMenu = new MenuFlyout();
-        moreMenu.Items.Add(StudioMenuItem(L("重置列宽与顺序", "Reset Column Widths and Order"), () => { _columnOrder = Enumerable.Range(0, _columns.Count).ToList(); _columnWidths = _columns.Select(c => c.Width).ToArray(); _autoFitResultColumns = true; BuildTableHeaders(); FitResultColumnsToViewport(); RenderResultPage(); SaveColumnLayout(); return Task.CompletedTask; }));
+        moreMenu.Items.Add(StudioMenuItem(L("重置列宽与顺序", "Reset Column Widths and Order"), () =>
+        {
+            ResetResultColumnLayout();
+            return Task.CompletedTask;
+        }));
+        if (_columns.Any(column => column.HiddenByDefault))
+        {
+            var documentRange = new ToggleMenuFlyoutItem
+            {
+                Text = L("显示单篇语料的 Range (documents)", "Show Range (documents) for Single-Document Corpora"),
+                IsChecked = _showSingleDocumentRange
+            };
+            documentRange.Click += (_, _) => SetResultDocumentRangeVisibility(documentRange.IsChecked);
+            moreMenu.Items.Add(documentRange);
+        }
         var more = new Button { Content = new SymbolIcon(Symbol.More), Flyout = moreMenu, MinHeight = 34, MinWidth = 36 };
         AutomationProperties.SetName(more, L("结果显示选项", "Result display options"));
         ToolTipService.SetToolTip(more, L("显示选项", "Display options"));
@@ -91,19 +121,7 @@ public sealed partial class MainWindow
         var resultTitle = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
         resultTitle.Children.Add(new TextBlock { Text = L("分析结果", "Analysis Results"), FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         resultTitle.Children.Add(_resultCountLabel);
-        var actions = Horizontal(_rowFilter, _copyResultButton, export, more);
-        var toolbar = new Grid { ColumnSpacing = 20, RowSpacing = 10 };
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Put(toolbar, resultTitle, 0); Put(toolbar, actions, 0, 1);
-        toolbar.SizeChanged += (_, e) =>
-        {
-            var compact = e.NewSize.Width < 650;
-            Grid.SetRow(actions, compact ? 1 : 0); Grid.SetColumn(actions, compact ? 0 : 1);
-            Grid.SetColumnSpan(actions, compact ? 2 : 1);
-        };
+        var toolbar = BuildResultToolbar(resultTitle, _rowFilter, _copyResultButton, export, more);
         var tableActions = new StackPanel { Spacing = 14 };
         if (_corpusOverview is not null && _route == "frequency")
         {
@@ -115,7 +133,7 @@ public sealed partial class MainWindow
         tableActions.Children.Add(toolbar);
         if (_route == "kwic") tableActions.Children.Add(BuildKwicTools());
         Put(root, tableActions, 0);
-        var table = new Grid { MinWidth = _columnWidths.Sum() };
+        var table = new Grid { MinWidth = VisibleResultColumnsWidth };
         _tableGrid = table;
         table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         table.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -123,7 +141,7 @@ public sealed partial class MainWindow
         BuildTableHeaders();
         _resultList = new AccessibleResultTable
         {
-            SelectionMode = ListViewSelectionMode.Extended, MinHeight = 120, TableColumnCount = _columns.Count,
+            SelectionMode = ListViewSelectionMode.Extended, MinHeight = 120, TableColumnCount = _columnOrder.Count,
             // Animate the result surface once; row transitions compound across a 200-row page.
             ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection(),
             Headers = () => _tableHeader.Children.OfType<Grid>().Select(cell => (FrameworkElement)cell.Children[0]).ToArray()
@@ -165,13 +183,16 @@ public sealed partial class MainWindow
         tableViewport.Children.Add(_resultEmptyState);
         Put(root, StudioSurface(tableViewport, new Thickness(0)), 1);
         _pageLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.65 };
-        _previousResultPage = ActionButton(L("上一页", "Previous"), () => { ChangeResultPage(-1); return Task.CompletedTask; });
-        _nextResultPage = ActionButton(L("下一页", "Next"), () => { ChangeResultPage(1); return Task.CompletedTask; });
+        _previousResultPage = CreatePageButton(L("上一页", "Previous"), -1);
+        _nextResultPage = CreatePageButton(L("下一页", "Next"), 1);
         var footer = new Grid { ColumnSpacing = 16 };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Put(footer, _pageLabel, 0);
-        Put(footer, Horizontal(_previousResultPage, _nextResultPage), 0, 1);
+        var pageButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        pageButtons.Children.Add(_previousResultPage);
+        pageButtons.Children.Add(_nextResultPage);
+        Put(footer, pageButtons, 0, 1);
         Put(root, footer, 2);
         _resultHost.Children.Add(root); RefreshResultTable();
         // Session restoration is already covered by the parent page entrance.
@@ -185,7 +206,7 @@ public sealed partial class MainWindow
     private void RestoreResultViewState(ResultViewState state)
     {
         if (state.Kwic is not null && _route == "kwic") RestoreKwicViewState(state.Kwic);
-        _sortColumn = state.SortColumn >= 0 && state.SortColumn < _columns.Count ? state.SortColumn : -1;
+        _sortColumn = _columnOrder.Contains(state.SortColumn) ? state.SortColumn : -1;
         _sortDescending = state.SortDescending;
         _restoredResultFilter = state.Filter;
         _rowFilter.Text = state.Filter;
@@ -196,9 +217,28 @@ public sealed partial class MainWindow
     private void RefreshResultTable()
     {
         var filter = _rowFilter.Text;
+        if (_route == "kwic" && _allRows is ConcordanceRows compact)
+        {
+            _visibleRows = FilterKwic(compact, filter, _columnOrder, true, true, true);
+            RenderResultPage();
+            return;
+        }
+        if (_allRows is IFrequencyResultRows frequency)
+        {
+            _visibleRows = frequency.CreateView(filter, _columnOrder, _sortColumn, _sortDescending, CultureInfo.CurrentCulture);
+            RenderResultPage();
+            return;
+        }
+        if (_route != "kwic" && _allRows is IImmutableResultRows && string.IsNullOrWhiteSpace(filter) && _sortColumn < 0)
+        {
+            _visibleRows = _allRows;
+            RenderResultPage();
+            return;
+        }
         IEnumerable<ResultRow> rows = _allRows;
         if (_route == "kwic") rows = ApplyKwicRowPolicy(rows);
-        if (!string.IsNullOrWhiteSpace(filter)) rows = rows.Where(r => r.Values.Any(v => Convert.ToString(v, CultureInfo.CurrentCulture)?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true));
+        if (!string.IsNullOrWhiteSpace(filter)) rows = rows.Where(r => _columnOrder.Any(column =>
+            Convert.ToString(r.Values[column], CultureInfo.CurrentCulture)?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true));
         if (_sortColumn >= 0)
         {
             var comparer = Comparer<object?>.Create((a, b) =>
@@ -213,6 +253,17 @@ public sealed partial class MainWindow
         else if (_route == "kwic") rows = SortKwicRows(rows);
         _visibleRows = rows.ToArray();
         RenderResultPage();
+    }
+
+    private Button CreatePageButton(string title, int delta)
+    {
+        var button = CreateCommandButton(title);
+        button.Click += (_, _) =>
+        {
+            try { ChangeResultPage(delta); }
+            catch (Exception ex) { ShowError(ex); }
+        };
+        return button;
     }
 
     private void ChangeResultPage(int delta)
@@ -295,20 +346,19 @@ public sealed partial class MainWindow
         var cell = UiText.Protect(new TextBlock());
         if (isHit) cell.Style = _kwicHitStyle;
         cell.Text = text; cell.Width = _columnWidths[column];
-        cell.Padding = new Thickness(12, ReadingComfortable ? 10 : 6, 16, ReadingComfortable ? 10 : 6); cell.FontSize = ReadingTextSize;
+        cell.Padding = ResultCellInsets; cell.FontSize = ReadingTextSize;
         cell.Tag = isHit ? "reading-hit" : _route == "kwic" && name is "Document" or "Source Position" ? "reading-secondary" : "reading-text";
         if (isHit) cell.TextDecorations = Windows.UI.Text.TextDecorations.Underline;
         cell.TextTrimming = TextTrimming.CharacterEllipsis;
         cell.VerticalAlignment = VerticalAlignment.Center;
-        cell.TextAlignment = IsNumericValue(value) || (_route == "kwic" && name == "Left Context") ? TextAlignment.Right
-            : isHit ? TextAlignment.Center : TextAlignment.Left;
-        if (isHit || name is "Word" or "Sequence" or "Collocates") cell.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        cell.TextAlignment = _route != "kwic" || isHit ? TextAlignment.Center
+            : IsNumericValue(value) || name == "Left Context" ? TextAlignment.Right : TextAlignment.Left;
+        cell.FontWeight = ResultCellFontWeight(name);
         if (_route == "frequency" && column == 2 && IsNumericValue(value))
         {
             cell.Width = double.NaN;
-            cell.Padding = new Thickness(12, 7, 16, 4);
             var frequency = Convert.ToDouble(value, CultureInfo.InvariantCulture);
-            var bar = new ProgressBar { Minimum = 0, Maximum = _maxResultFrequency, Value = frequency, Height = ReadingHighContrast ? 5 : 4, Foreground = ReadingBrush("WordZHitBrush"), IsTabStop = false, IsHitTestVisible = false, Margin = new Thickness(12, 0, 16, 8) };
+            var bar = new ProgressBar { Minimum = 0, Maximum = _maxResultFrequency, Value = frequency, Height = ReadingHighContrast ? 5 : 4, Foreground = ReadingBrush("WordZHitBrush"), IsTabStop = false, IsHitTestVisible = false, Margin = new Thickness(ResultCellPadding, 0, ResultCellPadding, 8) };
             AutomationProperties.SetAccessibilityView(bar, AccessibilityView.Raw);
             var content = new Grid { Width = _columnWidths[column] };
             content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -335,9 +385,10 @@ public sealed partial class MainWindow
             var headerCell = new Grid { Width = _columnWidths[column], AllowDrop = true };
             var header = (Button)XamlReader.Load("<Button xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Background=\"{ThemeResource SubtleFillColorSecondaryBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" />");
             header.Content = _columns[column].Name; header.HorizontalAlignment = HorizontalAlignment.Stretch;
-            header.HorizontalContentAlignment = IsNumericColumn(column) ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            header.HorizontalContentAlignment = _route != "kwic" ? HorizontalAlignment.Center
+                : IsNumericColumn(column) ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             header.BorderThickness = new Thickness(0, 0, 0, 1); header.CornerRadius = new CornerRadius(0);
-            header.Padding = new Thickness(12, ReadingComfortable ? 11 : 7, 42, ReadingComfortable ? 11 : 7); header.FontSize = Math.Max(12, ReadingTextSize - 1);
+            header.Padding = ResultHeaderInsets(_columns[column].Name); header.FontSize = Math.Max(12, ReadingTextSize - 1);
             header.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             AutomationProperties.SetName(header, _columns[column].Name);
             AutomationProperties.SetHelpText(header, L("按 Enter 排序；Shift+F10 打开列宽和顺序选项。", "Press Enter to sort; Shift+F10 opens column size and order options."));
@@ -432,14 +483,19 @@ public sealed partial class MainWindow
             termHelp.Margin = new Thickness(0, 0, 10, 0);
             headerCell.Children.Add(header); headerCell.Children.Add(termHelp); headerCell.Children.Add(thumb); _tableHeader.Children.Add(headerCell);
         }
-        _tableGrid.MinWidth = _columnWidths.Sum();
+        _tableGrid.MinWidth = VisibleResultColumnsWidth;
     }
 
     private void MoveColumn(int source, int destination)
     {
         if (destination < 0 || destination >= _columnOrder.Count) return;
-        _autoFitResultColumns = false;
-        _columnOrder.Remove(source); _columnOrder.Insert(destination, source);
+        var destinationColumn = _columnOrder[destination];
+        if (source == destinationColumn) return;
+        var layoutDestination = _layoutColumnOrder.IndexOf(destinationColumn);
+        if (_route == "kwic") _autoFitResultColumns = false;
+        _layoutColumnOrder.Remove(source);
+        _layoutColumnOrder.Insert(layoutDestination, source);
+        UpdateVisibleResultColumns();
         BuildTableHeaders(); RenderResultPage(); SaveColumnLayout();
     }
 
@@ -449,7 +505,7 @@ public sealed partial class MainWindow
         _columnWidths[column] = Math.Clamp(_columnWidths[column] + delta, 65, 1400);
         var displayed = _columnOrder.IndexOf(column);
         ((Grid)_tableHeader.Children[displayed]).Width = _columnWidths[column];
-        _tableGrid.MinWidth = _columnWidths.Sum();
+        _tableGrid.MinWidth = VisibleResultColumnsWidth;
         if (_resultList is null) return;
         foreach (var item in _resultList.Items.OfType<ListViewItem>())
             if (item.Content is StackPanel row) ((FrameworkElement)row.Children[displayed]).Width = _columnWidths[column];
@@ -458,20 +514,53 @@ public sealed partial class MainWindow
     private void LoadColumnLayout()
     {
         _autoFitResultColumns = true;
-        _columnOrder = Enumerable.Range(0, _columns.Count).ToList(); _columnWidths = _columns.Select(c => c.Width).ToArray();
+        _showSingleDocumentRange = false;
+        _layoutColumnOrder = Enumerable.Range(0, _columns.Count).ToList();
+        _columnWidths = _columns.Select(c => c.Width).ToArray();
         try
         {
             var path = Path.Combine(_dataDirectory, "table-layouts.json");
             if (!File.Exists(path)) return;
             var layouts = JsonSerializer.Deserialize<Dictionary<string, SavedColumnLayout>>(File.ReadAllText(path));
-            if (layouts is null || !layouts.TryGetValue(_route, out var layout) || layout is null || layout.Names is null || layout.Widths is null || layout.Names.Length != _columns.Count || layout.Widths.Length != _columns.Count) return;
+            if (layouts is null || !layouts.TryGetValue(_route, out var layout) || layout is null) return;
+            _showSingleDocumentRange = layout.ShowSingleDocumentRange;
+            if (layout.Names is null || layout.Widths is null || layout.Names.Length != _columns.Count || layout.Widths.Length != _columns.Count) return;
             var order = layout.Names.Select(name => Enumerable.Range(0, _columns.Count).FirstOrDefault(i => _columns[i].Name == CanonicalColumnName(name), -1)).ToList();
             if (order.Any(i => i < 0) || order.Distinct().Count() != _columns.Count) return;
-            _columnOrder = order;
+            _layoutColumnOrder = order;
             for (var i = 0; i < order.Count; i++) if (double.IsFinite(layout.Widths[i])) _columnWidths[order[i]] = Math.Clamp(layout.Widths[i], 65, 1400);
-            _autoFitResultColumns = false;
+            _autoFitResultColumns = layout.AutoFit;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        finally { UpdateVisibleResultColumns(); }
+    }
+
+    private void UpdateVisibleResultColumns()
+        => _columnOrder = _layoutColumnOrder.Where(column => _showSingleDocumentRange || !_columns[column].HiddenByDefault).ToList();
+
+    private void ResetResultColumnLayout()
+    {
+        _layoutColumnOrder = Enumerable.Range(0, _columns.Count).ToList();
+        _columnWidths = _route == "kwic" ? _columns.Select(column => column.Width).ToArray() : GetMeasuredResultColumnWidths().ToArray();
+        _autoFitResultColumns = true;
+        UpdateVisibleResultColumns();
+        BuildTableHeaders();
+        RenderResultPage();
+        FitResultColumnsToViewport();
+        SaveColumnLayout();
+    }
+
+    private void SetResultDocumentRangeVisibility(bool show)
+    {
+        _showSingleDocumentRange = show;
+        UpdateVisibleResultColumns();
+        if (!_columnOrder.Contains(_sortColumn)) _sortColumn = -1;
+        _activeResultColumn = Math.Min(_activeResultColumn, _columnOrder.Count - 1);
+        ((AccessibleResultTable)_resultList).TableColumnCount = _columnOrder.Count;
+        BuildTableHeaders();
+        RefreshResultTable();
+        FitResultColumnsToViewport();
+        SaveColumnLayout();
     }
 
     // These Chinese strings are legacy persisted column identities, not interface messages.
@@ -498,18 +587,98 @@ public sealed partial class MainWindow
 
     private void FitResultColumnsToViewport()
     {
-        if (!_autoFitResultColumns || _resultViewportWidth <= 0 || _columns.Count == 0) return;
-        var naturalWidth = _columns.Sum(column => column.Width);
-        var scale = Math.Max(1, (_resultViewportWidth - 2) / naturalWidth);
-        for (var i = 0; i < _columns.Count; i++) _columnWidths[i] = Math.Clamp(_columns[i].Width * scale, 65, 1400);
+        if (!_autoFitResultColumns || _columns.Count == 0) return;
+        if (_route == "kwic")
+        {
+            if (_resultViewportWidth <= 0) return;
+            var scale = Math.Max(1, (_resultViewportWidth - 2) / _columns.Sum(column => column.Width));
+            for (var i = 0; i < _columns.Count; i++) _columnWidths[i] = Math.Clamp(_columns[i].Width * scale, 65, 1400);
+        }
+        else
+        {
+            GetMeasuredResultColumnWidths().CopyTo(_columnWidths, 0);
+        }
+
         for (var displayed = 0; displayed < _columnOrder.Count; displayed++)
         {
             var width = _columnWidths[_columnOrder[displayed]];
-            ((Grid)_tableHeader.Children[displayed]).Width = width;
+            var header = (Grid)_tableHeader.Children[displayed];
+            if (header.Width == width) continue;
+            header.Width = width;
             foreach (var item in _resultList.Items.OfType<ListViewItem>())
                 if (item.Content is StackPanel cells) ((FrameworkElement)cells.Children[displayed]).Width = width;
         }
-        _tableGrid.MinWidth = _columnWidths.Sum();
+        _tableGrid.MinWidth = VisibleResultColumnsWidth;
+    }
+
+    private Thickness ResultCellInsets
+    {
+        get
+        {
+            var vertical = ReadingComfortable ? 10 : 6;
+            return new Thickness(ResultCellPadding, vertical, _route == "kwic" ? 16 : ResultCellPadding, vertical);
+        }
+    }
+
+    private Thickness ResultHeaderInsets(string name)
+    {
+        var vertical = ReadingComfortable ? 11 : 7;
+        if (_route == "kwic") return new Thickness(12, vertical, 42, vertical);
+        var horizontal = CenteredResultHeaderPadding(name, ResultHeaderActionPadding);
+        return new Thickness(horizontal, vertical, horizontal, vertical);
+    }
+
+    private static double CenteredResultHeaderPadding(string name, double actionPadding)
+        => GlossaryCatalog.Find(name) is null ? ResultCellPadding : actionPadding;
+
+    private Windows.UI.Text.FontWeight ResultCellFontWeight(string name)
+        => (_route == "kwic" && name == "Hit") || name is "Word" or "Sequence" or "Collocates"
+            ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+
+    private double[] GetMeasuredResultColumnWidths()
+    {
+        if (_measuredResultFontSize == ReadingTextSize) return _measuredResultColumnWidths;
+        _measuredResultColumnWidths = MeasureNonKwicResultColumnWidths(_columns, _allRows, ResultHeaderActionPadding);
+        _measuredResultFontSize = ReadingTextSize;
+        return _measuredResultColumnWidths;
+    }
+
+    private double[] MeasureNonKwicResultColumnWidths(IReadOnlyList<ResultColumn> columns, IReadOnlyList<ResultRow> rows, double headerPadding, double? fontSize = null)
+    {
+        const double maxWidth = 520;
+        var available = new Windows.Foundation.Size(maxWidth, double.PositiveInfinity);
+        var text = new TextBlock { TextWrapping = TextWrapping.NoWrap };
+        double Measure(string value)
+        {
+            text.Text = value;
+            text.Measure(available);
+            return text.DesiredSize.Width;
+        }
+
+        // Measure the leading results and a bounded sample across the rest. A fixed
+        // sample keeps the layout stable when sorting, filtering or paging large result sets.
+        const int sampleSize = 64;
+        var head = Math.Min(rows.Count, sampleSize);
+        var tail = Math.Min(rows.Count - head, sampleSize);
+        var widths = new double[columns.Count];
+        for (var column = 0; column < columns.Count; column++)
+        {
+            var definition = columns[column];
+            text.FontSize = fontSize ?? Math.Max(12, ReadingTextSize - 1);
+            text.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            var header = headerPadding > ResultCellPadding ? definition.Name + " ↓" : definition.Name;
+            var width = Measure(header) + 2 * CenteredResultHeaderPadding(definition.Name, headerPadding);
+            text.FontSize = fontSize ?? ReadingTextSize;
+            text.FontWeight = ResultCellFontWeight(definition.Name);
+            for (var sample = 0; sample < head + tail && width < maxWidth; sample++)
+            {
+                var index = sample < head ? sample : head + (int)((long)(sample - head) * (rows.Count - head - 1) / Math.Max(1, tail - 1));
+                var value = FormatCell(rows[index].Values[column], definition.Format);
+                width = Math.Max(width, Measure(value) + 2 * ResultCellPadding);
+            }
+            widths[column] = Math.Clamp(Math.Ceiling(width), 65, maxWidth);
+        }
+        return widths;
     }
 
     private void SaveColumnLayout()
@@ -520,7 +689,8 @@ public sealed partial class MainWindow
             Dictionary<string, SavedColumnLayout> layouts;
             try { layouts = File.Exists(path) ? JsonSerializer.Deserialize<Dictionary<string, SavedColumnLayout>>(File.ReadAllText(path)) ?? new() : new(); }
             catch (JsonException) { layouts = new(); }
-            layouts[_route] = new(_columnOrder.Select(i => _columns[i].Name).ToArray(), _columnOrder.Select(i => _columnWidths[i]).ToArray());
+            layouts[_route] = new(_layoutColumnOrder.Select(i => _columns[i].Name).ToArray(),
+                _layoutColumnOrder.Select(i => _columnWidths[i]).ToArray(), _showSingleDocumentRange, _autoFitResultColumns);
             File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(layouts)); File.Move(path + ".tmp", path, true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ShowError(ex); }
@@ -568,7 +738,12 @@ public sealed partial class MainWindow
         if (row.LinkUnavailableReason is not null) { Notify(row.LinkUnavailableReason); return; }
         if (row.DocumentId is not null)
         {
-            await OpenDocumentAsync(row.DocumentId, row.Start, row.Length, row.Lookup, _lastTokenization);
+            var frozenRows = _allRows;
+            var policy = _lastTokenization;
+            var generation = _generation;
+            var frozen = frozenRows is ConcordanceRows source ? await Task.Run(() => source.Source(row.DocumentId)) : null;
+            if (_generation != generation || !ReferenceEquals(_allRows, frozenRows)) return;
+            await OpenDocumentAsync(row.DocumentId, row.Start, row.Length, row.Lookup, policy, frozen);
             return;
         }
         if (row.Lookup is null && string.IsNullOrWhiteSpace(row.LocatePhrase)) return;

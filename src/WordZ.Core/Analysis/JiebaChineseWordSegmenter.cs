@@ -3,7 +3,7 @@ using JiebaNet.Segmenter;
 namespace WordZ.Core.Analysis;
 
 /// <summary>Offline accurate-mode Jieba segmentation. Dictionary and HMM resources are embedded by Faithlife.</summary>
-public sealed class JiebaChineseWordSegmenter : IChineseWordSegmenter
+public sealed partial class JiebaChineseWordSegmenter : IChineseWordSegmenter
 {
     // Jieba has lazy shared dictionaries; serialize initial use and enumeration as its API does not promise thread safety.
     private static readonly object Gate = new();

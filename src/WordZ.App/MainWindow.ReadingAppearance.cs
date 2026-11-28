@@ -118,6 +118,7 @@ public sealed partial class MainWindow
         {
             // Reformat the existing cells without rebuilding the result or losing row selection.
             UpdateResultReadingAppearance();
+            if (_route != "kwic") FitResultColumnsToViewport();
         }
     }
 
@@ -160,7 +161,7 @@ public sealed partial class MainWindow
                 var block = cell.Content as TextBlock ?? (cell.Content as Panel)?.Children.OfType<TextBlock>().FirstOrDefault();
                 if (block is null) continue;
                 block.FontSize = ReadingTextSize;
-                block.Padding = new Thickness(12, ReadingComfortable ? 10 : 6, 16, ReadingComfortable ? 10 : 6);
+                block.Padding = ResultCellInsets;
                 block.Opacity = 1;
                 block.Foreground = ReadingBrush(item.IsSelected ? "WordZSelectedTextBrush" : block.Tag as string == "reading-hit" ? "WordZHitBrush" : block.Tag as string == "reading-secondary" ? "WordZSecondaryTextBrush" : "WordZTextBrush");
                 if (cell.Content is Panel content)
@@ -168,11 +169,11 @@ public sealed partial class MainWindow
             }
         }
         if (_tableHeader is not null)
-            foreach (var cell in _tableHeader.Children.OfType<Grid>())
-                if (cell.Children.FirstOrDefault() is Button header)
+            for (var displayed = 0; displayed < _tableHeader.Children.Count; displayed++)
+                if (_tableHeader.Children[displayed] is Grid cell && cell.Children.FirstOrDefault() is Button header)
                 {
                     header.FontSize = Math.Max(12, ReadingTextSize - 1);
-                    header.Padding = new Thickness(12, ReadingComfortable ? 11 : 7, 42, ReadingComfortable ? 11 : 7);
+                    header.Padding = ResultHeaderInsets(_columns[_columnOrder[displayed]].Name);
                 }
     }
 }

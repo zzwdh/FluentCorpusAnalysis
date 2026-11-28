@@ -6,13 +6,17 @@ using System.Text.Json;
 using WordZ.Core.Analysis;
 using WordZ.Core.Storage;
 
-internal static class Program
+internal static partial class Program
 {
     private const int MiB = 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["--engine-wide-sample", var operation, var corpus, var engineBackend])
+            return RunEngineWideSample(operation, corpus, engineBackend);
+        if (args is ["--fixed-ngram-sample", var size, var fixture, var route, var backend])
+            return RunFixedNGramSample(int.Parse(size), fixture, route, backend);
         var workerIndex = Array.IndexOf(args, "--worker");
         var outputIndex = Array.IndexOf(args, "--output");
         var output = outputIndex >= 0 && outputIndex + 1 < args.Length ? Path.GetFullPath(args[outputIndex + 1])

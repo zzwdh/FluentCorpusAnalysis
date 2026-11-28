@@ -84,29 +84,31 @@ public sealed partial class MainWindow
     }
 
     private async Task OpenDocumentAsync(string documentId, int start, int length,
-        ResearchConcordanceQuery? lookup = null, TokenizationOptions? options = null)
+        ResearchConcordanceQuery? lookup = null, TokenizationOptions? options = null, TextDocument? frozen = null)
     {
         var sourceOptions = options ?? _lastTokenization;
         _suppressNavigation = true;
         _navigation.SelectedItem = _navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(item => (string)item.Tag == "locator");
         _suppressNavigation = false;
         await NavigateAsync("locator");
-        await ShowDocumentTextAsync(long.Parse(documentId), start, length, lookup, sourceOptions);
+        await ShowDocumentTextAsync(long.Parse(documentId), start, length, lookup, sourceOptions, frozen);
     }
 
     private async Task ShowDocumentTextAsync(long id, int start, int length,
-        ResearchConcordanceQuery? lookup = null, TokenizationOptions? options = null)
+        ResearchConcordanceQuery? lookup = null, TokenizationOptions? options = null, TextDocument? frozen = null)
     {
         var previousDocumentId = _locatorDocument?.Id;
         _locatorCancellation?.Cancel();
         var generation = _generation; var request = ++_locatorRequest;
-        var document = await _repository.LoadDocumentAsync(id);
+        var document = frozen;
+        if (document is null && await _repository.LoadDocumentAsync(id) is { } current)
+            document = new(current.Id.ToString(), current.Name, current.Text);
         if (generation != _generation || request != _locatorRequest || _route != "locator" || _locatorText is null) return;
         if (document is null) throw new InvalidOperationException(L("这篇文本已不存在或已在回收站中。", "This document no longer exists or is in the recycle bin."));
         start = ClampUtf16Boundary(document.Text, Math.Clamp(start, 0, document.Text.Length), false);
         var end = ClampUtf16Boundary(document.Text, Math.Clamp((long)start + Math.Max(0, length), start, document.Text.Length), true);
         length = end - start;
-        _locatorDocument = new(document.Id.ToString(), document.Name, document.Text);
+        _locatorDocument = document;
         _locatorOptions = AnalysisOptionsSnapshot.Tokenization(options);
         if (lookup is null && length > 0)
             lookup = new(new SearchOptions(document.Text.Substring(start, length), WholeWord: false, CaseSensitive: _locatorOptions.CaseSensitive));

@@ -5,7 +5,7 @@ namespace WordZ.Core.Analysis;
 
 public sealed partial class TextAnalysisService
 {
-    private sealed class ChineseDictionaryTrie
+    private sealed partial class ChineseDictionaryTrie
     {
         private sealed class Node { public readonly Dictionary<char, Node> Children = new(); public string? Word; }
         private readonly Node _root = new();
@@ -18,6 +18,7 @@ public sealed partial class TextAnalysisService
                 { if (!node.Children.TryGetValue(character, out var child)) node.Children[character] = child = new(); node = child; }
                 node.Word = word;
             }
+            _native = new(BuildNative);
         }
         public string? LongestAt(string text, int start)
         {
@@ -87,9 +88,9 @@ public sealed partial class TextAnalysisService
             var end = match.Index + match.Length;
             if (CutsSurrogate(document.Text, match.Index) || CutsSurrogate(document.Text, end))
                 throw new ArgumentException(global::WordZ.Core.CoreText.Text("Token 表达式切断了 Unicode 字符，请按完整字符匹配。", "The Token expression split a Unicode character. Match complete characters."), nameof(options));
-            while (cursor < match.Index) { if (IsSentenceBoundary(document.Text[cursor])) sentence++; cursor++; }
+            while (cursor < match.Index) { if (IsSentenceBoundary(document.Text, cursor)) sentence++; cursor++; }
             results.Add(new(match.Value, match.Value, match.Index, match.Length, sentence));
-            while (cursor < end) { if (IsSentenceBoundary(document.Text[cursor])) sentence++; cursor++; }
+            while (cursor < end) { if (IsSentenceBoundary(document.Text, cursor)) sentence++; cursor++; }
         }
         return results;
     }
@@ -159,6 +160,8 @@ public sealed partial class TextAnalysisService
     private IEnumerable<string> SegmentChineseWithCustomWords(string text, ChineseDictionaryTrie? custom, CancellationToken cancellationToken)
     {
         if (custom is null) return SegmentChineseSafely(text, cancellationToken);
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            return NativeCustomChineseSegments(text, custom, cancellationToken);
         var pieces = new List<string>(); var cursor = 0; var ordinaryStart = 0;
         while (cursor < text.Length)
         {
@@ -174,6 +177,8 @@ public sealed partial class TextAnalysisService
 
     private string[] SegmentChineseSafely(string text, CancellationToken cancellationToken)
     {
+        if (_chinese is JiebaChineseWordSegmenter && NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            return JiebaChineseWordSegmenter.SegmentNativeHanRun(text, cancellationToken);
         // Keep custom segmenters safe as well as Jieba's shared lazy dictionaries.
         lock (_chineseGate) return _chinese.Segment(text, cancellationToken).ToArray();
     }

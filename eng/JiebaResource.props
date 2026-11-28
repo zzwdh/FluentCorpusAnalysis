@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="Faithlife.JiebaNet.Segmenter" Version="0.1.1" />
+  </ItemGroup>
+</Project>

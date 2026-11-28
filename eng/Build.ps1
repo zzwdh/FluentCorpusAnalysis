@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param([switch]$Test, [switch]$SkipRestore)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'BuildScratch.ps1')
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ($Test) {
     # The same gate covers all three suites and the real WinUI workflow before promotion.
@@ -10,8 +11,9 @@ if ($Test) {
     return
 }
 $runId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$publishRoot = Join-Path $projectRoot ('work/build-' + $runId)
-$temporaryRoot = Join-Path $projectRoot ('work/build-temp-' + $runId)
+$scratch = New-BuildScratch
+$publishRoot = Join-Path $scratch 'publish'
+$temporaryRoot = Join-Path $scratch 'temp'
 $previousTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
 $previousTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
 [IO.Directory]::CreateDirectory($temporaryRoot) | Out-Null
@@ -26,7 +28,7 @@ try {
     & dotnet publish './src/WordZ.App/WordZ.App.csproj' -c Release -r win-x64 --self-contained true --no-restore --disable-build-servers -m:1 -p:UseSharedCompilation=false -p:PublishTrimmed=false -p:PublishSingleFile=false -o $publishRoot
     if ($LASTEXITCODE -ne 0) { throw '应用构建失败。' }
     & (Join-Path $PSScriptRoot 'CollectLicenses.ps1') -OutputDirectory $publishRoot
-    foreach ($file in @('FluentCorpusAnalysis.exe', 'FluentCorpusAnalysis.dll', 'FluentCorpusAnalysis.pri')) {
+    foreach ($file in @('FluentCorpusAnalysis.exe', 'FluentCorpusAnalysis.dll', 'FluentCorpusAnalysis.pri', 'fluent_corpus_engine.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $publishRoot $file))) { throw "发布目录缺少文件：$file" }
     }
     $destination = Join-Path $projectRoot ('dist/FluentCorpusAnalysis-build-' + $runId)
@@ -47,3 +49,4 @@ finally {
     [Environment]::SetEnvironmentVariable('TMP', $previousTmp, 'Process')
     Pop-Location
 }
+Complete-BuildScratch $scratch

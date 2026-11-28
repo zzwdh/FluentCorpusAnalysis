@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
@@ -22,6 +23,16 @@ public sealed partial class MainWindow
         ShowTableResults(new ResultColumn[] { new("Rank", 80), new("Word", 180), new("Frequency", 110) },
             Enumerable.Range(1, rowCount).Select(index => new ResultRow(
                 [index, "term-" + index.ToString("D6", CultureInfo.InvariantCulture), (long)index])).ToArray());
+        var table = (AccessibleResultTable)_resultList;
+        Require(table.CellAt(0, _columnOrder.IndexOf(0))?.Content is TextBlock { TextAlignment: TextAlignment.Center } &&
+            table.CellAt(0, _columnOrder.IndexOf(1))?.Content is TextBlock { TextAlignment: TextAlignment.Center } &&
+            _tableHeader.Children.OfType<Grid>().All(cell =>
+                cell.Children[0] is Button { HorizontalContentAlignment: HorizontalAlignment.Center }),
+            "Tabular result headers and values must be centered.");
+        var shortText = MeasureNonKwicResultColumnWidths(_columns, new ResultRow[] { new([1, "fox", 2L]) }, ResultHeaderActionPadding);
+        var longText = MeasureNonKwicResultColumnWidths(_columns, new ResultRow[] { new([1, new string('W', 36), 2L]) }, ResultHeaderActionPadding);
+        Require(longText[1] > shortText[1] + 100 && longText[0] == shortText[0] && longText[2] == shortText[2],
+            "Column sizing did not adapt to longer text while maintaining the other columns.");
         _sortColumn = 2; _sortDescending = true;
         _rowFilter.Text = "term-";
         RefreshResultTable();
@@ -92,10 +103,32 @@ public sealed partial class MainWindow
         }
         checks.Add(new { route = "audit_result_view_paging_filter_and_export_snapshot", success = true, rows = rowCount });
 
+        await NavigateAsync("ngram");
+        ResultColumn[] singleDocumentColumns = [new("Sequence", 390), new("Frequency", 110), new("Range (documents)", 145, HiddenByDefault: true)];
+        ResultRow[] sequenceRows = [new(["red fox", 2L, 1L])];
+        ShowTableResults(singleDocumentColumns, sequenceRows);
+        Require(_columnOrder.Count == 2 && ((AccessibleResultTable)_resultList).TableColumnCount == 2,
+            "The single-document Range was visible by default.");
+        SetResultDocumentRangeVisibility(true);
+        ShowTableResults(singleDocumentColumns, sequenceRows);
+        Require(_columnOrder.Contains(2) && ((AccessibleResultTable)_resultList).TableColumnCount == 3,
+            "The document Range display preference was not retained.");
+        SetResultDocumentRangeVisibility(false);
+        var multipleDocumentColumns = singleDocumentColumns.ToArray();
+        multipleDocumentColumns[2] = multipleDocumentColumns[2] with { HiddenByDefault = false };
+        ShowTableResults(multipleDocumentColumns, sequenceRows);
+        Require(_columnOrder.Contains(2), "The multi-document Range was hidden.");
+        checks.Add(new { route = "result_document_range_visibility", success = true });
+
         await NavigateAsync("kwic");
         Require(current.Rows.Count == rowCount && Equals(current.Rows[0][0], originalValue), "Pending export changed after navigation.");
         _query.Text = "climate"; await RunAnalysisAsync();
         Require(_allRows.Count > 1, "KWIC fixtures were unavailable for view invalidation.");
+        var kwicTable = (AccessibleResultTable)_resultList;
+        Require(kwicTable.CellAt(0, _columnOrder.IndexOf(1))?.Content is TextBlock { TextAlignment: TextAlignment.Right } &&
+            kwicTable.CellAt(0, _columnOrder.IndexOf(2))?.Content is TextBlock { TextAlignment: TextAlignment.Center } &&
+            kwicTable.CellAt(0, _columnOrder.IndexOf(3))?.Content is TextBlock { TextAlignment: TextAlignment.Left },
+            "KWIC lost its alignment around the hit.");
         var originalRows = _allRows.Count;
         _resultList.SelectedIndex = 0;
         await ExcludeSelectedKwicRowsAsync();

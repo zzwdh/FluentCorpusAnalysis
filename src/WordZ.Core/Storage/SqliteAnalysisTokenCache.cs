@@ -76,7 +76,7 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
                 }
                 if (tokens.Count != Convert.ToInt32(count, CultureInfo.InvariantCulture)) { Interlocked.Increment(ref _misses); return null; }
                 ValidateTokens(document, tokens, cancellationToken);
-                var snapshot = tokens.AsReadOnly();
+                var snapshot = new OwnedTokenSnapshot(tokens);
                 Remember(document, fingerprint, hash, snapshot);
                 Interlocked.Increment(ref _hits); return snapshot;
             }
@@ -86,7 +86,11 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
     }
 
     public void Write(TextDocument document, string fingerprint, IReadOnlyList<AnalysisToken> tokens, CancellationToken cancellationToken = default)
+        => Write(document, fingerprint, tokens, AnalysisBackend.Auto, cancellationToken);
+
+    public void Write(TextDocument document, string fingerprint, IReadOnlyList<AnalysisToken> tokens, AnalysisBackend backend, CancellationToken cancellationToken)
     {
+        if (!Enum.IsDefined(backend)) throw new ArgumentOutOfRangeException(nameof(backend));
         ValidateIdentity(document, fingerprint); ArgumentNullException.ThrowIfNull(tokens);
         var copy = new AnalysisToken[tokens.Count];
         for (var index = 0; index < copy.Length; index++)
@@ -95,7 +99,7 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
             copy[index] = tokens[index];
         }
         cancellationToken.ThrowIfCancellationRequested();
-        tokens = Array.AsReadOnly(copy);
+        tokens = new OwnedTokenSnapshot(copy);
         ValidateTokens(document, tokens, cancellationToken);
         var hash = SourceHash(document.Text);
         lock (_gate)
@@ -111,20 +115,7 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
                 insert.CommandText = "INSERT INTO indexed_documents(document_id,source_hash,fingerprint,token_count,token_json) VALUES($id,$hash,$fingerprint,$count,$json);";
                 AddIdentity(insert, document.Id, fingerprint, hash); insert.Parameters.AddWithValue("$count", tokens.Count); insert.Parameters.AddWithValue("$json", ""); insert.ExecuteNonQuery();
             }
-            using var posting = connection.CreateCommand(); posting.Transaction = transaction;
-            posting.CommandText = "INSERT INTO token_postings(document_id,term,token_index,start,length,sentence_index,headword,pos,annotation_end) VALUES($id,$term,$index,$start,$length,$sentence,$headword,$pos,$annotation);";
-            posting.Parameters.AddWithValue("$id", document.Id); posting.Parameters.Add("$term", SqliteType.Text); posting.Parameters.Add("$index", SqliteType.Integer);
-            posting.Parameters.Add("$start", SqliteType.Integer); posting.Parameters.Add("$length", SqliteType.Integer); posting.Parameters.Add("$sentence", SqliteType.Integer);
-            posting.Parameters.Add("$headword", SqliteType.Text); posting.Parameters.Add("$pos", SqliteType.Text); posting.Parameters.Add("$annotation", SqliteType.Integer);
-            posting.Prepare();
-            for (var index = 0; index < tokens.Count; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested(); var token = tokens[index];
-                posting.Parameters["$term"].Value = token.Normalized; posting.Parameters["$index"].Value = index;
-                posting.Parameters["$start"].Value = token.Start; posting.Parameters["$length"].Value = token.Length; posting.Parameters["$sentence"].Value = token.SentenceIndex;
-                posting.Parameters["$headword"].Value = (object?)token.Headword ?? DBNull.Value; posting.Parameters["$pos"].Value = (object?)token.Pos ?? DBNull.Value; posting.Parameters["$annotation"].Value = (object?)token.AnnotationEnd ?? DBNull.Value;
-                posting.ExecuteNonQuery();
-            }
+            SqlitePostingWriter.Insert(connection, document.Id, tokens, backend, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested(); transaction.Commit();
             Remember(document, fingerprint, hash, tokens);
         }
@@ -132,6 +123,10 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
 
     public IReadOnlyList<TextMatch>? TrySearchLiteral(TextDocument document, string fingerprint, string normalizedQuery,
         int maxMatches, CancellationToken cancellationToken = default)
+        => TrySearchLiteral(document, fingerprint, normalizedQuery, maxMatches, AnalysisBackend.Auto, cancellationToken);
+
+    internal IReadOnlyList<TextMatch>? TrySearchLiteral(TextDocument document, string fingerprint, string normalizedQuery,
+        int maxMatches, AnalysisBackend backend, CancellationToken cancellationToken)
     {
         ValidateIdentity(document, fingerprint); ArgumentNullException.ThrowIfNull(normalizedQuery);
         if (maxMatches < 1) throw new ArgumentOutOfRangeException(nameof(maxMatches));
@@ -140,6 +135,31 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
         {
             if (TryReadHot(document, fingerprint) is { } hot)
             {
+                var entry = _hot[document.Id].Value;
+                if (hot is OwnedTokenSnapshot owned && hot.Count >= 1024 && backend != AnalysisBackend.Managed)
+                {
+                    // The first query scans; repeated searches justify building the extra vocabulary and position arrays.
+                    if (entry.FirstSearchSeen && entry.Positions is null && NativeAnalysisEngine.ShouldUse(backend)
+                        && entry.Bytes + NativePostingIndex.Budget(hot.Count, 0) <= _hotCacheBudgetBytes)
+                    {
+                        var buffer = owned.Encode(cancellationToken);
+                        long extra = NativePostingIndex.Budget(hot.Count, buffer.Words.Length);
+                        if (entry.Bytes + extra <= _hotCacheBudgetBytes)
+                        {
+                            entry.Positions = new NativePostingIndex(buffer, cancellationToken);
+                            entry.PositionBytes = extra;
+                            _hotCacheBytes += extra;
+                            TrimHotCache();
+                        }
+                    }
+                    entry.FirstSearchSeen = true;
+                    if (entry.Positions is { } positions)
+                    {
+                        var indexed = positions.Search(document, hot, normalizedQuery, maxMatches, cancellationToken);
+                        Interlocked.Increment(ref _hits);
+                        return indexed;
+                    }
+                }
                 var result = new List<TextMatch>();
                 for (var index = 0; index < hot.Count; index++)
                 {
@@ -241,7 +261,8 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
     private void Remember(TextDocument document, string fingerprint, string hash, IReadOnlyList<AnalysisToken> tokens)
     {
         RemoveHot(document.Id);
-        long bytes = 256L + 2L * (document.Id.Length + document.Text.Length + fingerprint.Length + hash.Length);
+        // Reserve space for token IDs, sentence IDs, word references and the optional 4-byte frequency rank per word.
+        long bytes = 384L + 20L * tokens.Count + 2L * (document.Id.Length + document.Text.Length + fingerprint.Length + hash.Length);
         foreach (var token in tokens)
             bytes += 128L + 2L * (token.Surface.Length + token.Normalized.Length + (token.Headword?.Length ?? 0) + (token.Pos?.Length ?? 0));
         if (bytes > _hotCacheBudgetBytes) return;
@@ -258,11 +279,16 @@ public sealed class SqliteAnalysisTokenCache : IAnalysisTokenCache
     private void RemoveHot(string id)
     {
         if (!_hot.Remove(id, out var node)) return;
-        _recency.Remove(node); _hotCacheBytes -= node.Value.Bytes;
+        _recency.Remove(node); _hotCacheBytes -= node.Value.Bytes + node.Value.PositionBytes;
     }
 
     private sealed record HotEntry(string Id, string Source, string Fingerprint, string Hash,
-        IReadOnlyList<AnalysisToken> Tokens, long Bytes);
+        IReadOnlyList<AnalysisToken> Tokens, long Bytes)
+    {
+        internal bool FirstSearchSeen;
+        internal NativePostingIndex? Positions;
+        internal long PositionBytes;
+    }
     private SqliteConnection Open()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);

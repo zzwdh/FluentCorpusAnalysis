@@ -154,6 +154,7 @@ public sealed partial class MainWindow
             await RunWorkflowResearchSmokeAsync(checks);
             await RunAdvancedQuerySmokeAsync(checks);
             await RunCorpusFoundationSmokeAsync(checks);
+            await RunDiskCorpusSmokeAsync(checks);
             await RunGraphicsAccessibilitySmokeAsync(checks);
             await RunAuditResultsSmokeAsync(checks, directory);
             await RunAuditSequenceSmokeAsync(checks);

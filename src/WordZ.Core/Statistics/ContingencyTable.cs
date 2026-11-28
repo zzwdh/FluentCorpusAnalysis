@@ -1,4 +1,5 @@
 using System;
+using WordZ.Core.Analysis;
 
 namespace WordZ.Core.Statistics;
 
@@ -49,11 +50,15 @@ public static class ContingencyTable
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">A cell is negative/nonfinite or the total overflows.</exception>
     public static ContingencyTableResult Analyze(double a, double b, double c, double d, bool yates = false)
+        => Analyze(a, b, c, d, yates, AnalysisBackend.Auto);
+
+    public static ContingencyTableResult Analyze(double a, double b, double c, double d, bool yates, AnalysisBackend backend)
     {
         ValidateCell(a, nameof(a));
         ValidateCell(b, nameof(b));
         ValidateCell(c, nameof(c));
         ValidateCell(d, nameof(d));
+        if (NativeAnalysisEngine.ShouldUse(backend)) return NativeStatistics.AnalyzeTable(a, b, c, d, yates);
 
         var row1 = a + b;
         var row2 = c + d;

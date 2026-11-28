@@ -14,6 +14,10 @@ public sealed partial class TextAnalysisService
     private readonly object _chineseGate = new(), _englishGate = new();
     private readonly bool _customEnglish;
     private static readonly SearchValues<char> AsciiWordCharacters = SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    private static readonly HashSet<string> EnglishTitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Mr", "Mrs", "Ms", "Mx", "Dr", "Prof", "Rev"
+    };
 
     public TextAnalysisService(IChineseWordSegmenter? chinese = null, IEnglishLemmatizer? english = null,
         IAnalysisTokenCache? tokenCache = null, AnalysisExecutionOptions? executionOptions = null)
@@ -36,11 +40,24 @@ public sealed partial class TextAnalysisService
         var fingerprint = _tokenCache is null || !options.UsePersistentIndex ? null : prepared.IndexFingerprint.Value;
         var cached = fingerprint is null ? null : _tokenCache!.TryRead(document, fingerprint, cancellationToken);
         if (cached is not null) return cached;
-        var raw = string.IsNullOrWhiteSpace(options.TokenPattern)
-            ? TokenizeDefaultCore(document, options, cancellationToken)
-            : TokenizePatternCore(document, options, cancellationToken);
-        var tokens = ApplyLexicalLayer(document, raw, options, cancellationToken);
-        if (fingerprint is not null) _tokenCache!.Write(document, fingerprint, tokens, cancellationToken);
+        IReadOnlyList<AnalysisToken> tokens;
+        var backend = ExecutionOptions.AnalysisBackend;
+        if (string.IsNullOrWhiteSpace(options.TokenPattern)
+            && (backend == AnalysisBackend.Rust || document.Text.Length >= 1024)
+            && NativeAnalysisEngine.ShouldUse(backend))
+            tokens = TokenizeNative(document, options, cancellationToken);
+        else
+        {
+            var raw = string.IsNullOrWhiteSpace(options.TokenPattern)
+                ? TokenizeDefaultCore(document, options, cancellationToken)
+                : TokenizePatternCore(document, options, cancellationToken);
+            tokens = ApplyLexicalLayer(document, raw, options, cancellationToken);
+        }
+        if (fingerprint is not null)
+        {
+            if (_tokenCache is Storage.SqliteAnalysisTokenCache sqlite) sqlite.Write(document, fingerprint, tokens, backend, cancellationToken);
+            else _tokenCache!.Write(document, fingerprint, tokens, cancellationToken);
+        }
         return tokens;
     }
 
@@ -110,7 +127,7 @@ public sealed partial class TextAnalysisService
             }
             if (!options.ExcludePunctuation && Rune.TryGetRuneAt(text, cursor, out var symbol) && !Rune.IsWhiteSpace(symbol))
                 tokens.Add(new(symbol.ToString(), symbol.ToString(), cursor, symbol.Utf16SequenceLength, sentence));
-            if (IsSentenceBoundary(text[cursor])) sentence++;
+            if (IsSentenceBoundary(text, cursor)) sentence++;
             cursor += char.IsSurrogatePair(text, cursor) ? 2 : 1;
         }
         return tokens;
@@ -142,7 +159,10 @@ public sealed partial class TextAnalysisService
             if (queryTokens.Count == 1 && queryTokens[0].Start == 0 && queryTokens[0].End == search.Query.Length)
             {
                 var identity = NormalizeCandidateWord(search.Query, tokenization);
-                var cachedMatches = _tokenCache.TrySearchLiteral(document, TokenIndexFingerprint(tokenization), identity, search.MaxMatches, cancellationToken);
+                var fingerprint = TokenIndexFingerprint(tokenization);
+                var cachedMatches = _tokenCache is Storage.SqliteAnalysisTokenCache sqlite
+                    ? sqlite.TrySearchLiteral(document, fingerprint, identity, search.MaxMatches, ExecutionOptions.AnalysisBackend, cancellationToken)
+                    : _tokenCache.TrySearchLiteral(document, fingerprint, identity, search.MaxMatches, cancellationToken);
                 if (cachedMatches is not null)
                 {
                     var exact = Prepared(tokenization).SearchRegex("\\A" + Regex.Escape(search.Query) + "\\z", RegexOptions.CultureInvariant | (search.CaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase), search.RegexTimeoutMilliseconds);
@@ -184,10 +204,16 @@ public sealed partial class TextAnalysisService
         TokenizationOptions? tokenization = null, CancellationToken cancellationToken = default)
     {
         tokenization = PrepareTokenization(tokenization);
-        var aggregate = new Dictionary<string, FrequencyAccumulator>(StringComparer.Ordinal);
         var include = CandidateFilter(tokenization);
-        long total = 0;
         var docs = UniqueDocuments(documents);
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+        {
+            var counts = AnalyzeNativeCorpus(docs, tokenization, 0, cancellationToken);
+            var rows = counts.OrderedRows(include).Select(p => new WordFrequencyRow(p.Word, p.Frequency, p.DocumentCount)).ToArray();
+            return new(rows, counts.Tokens, docs.Count);
+        }
+        var aggregate = new Dictionary<string, FrequencyAccumulator>(StringComparer.Ordinal);
+        long total = 0;
         if (docs.Count > 1)
         {
             foreach (var partial in MapDocumentsOrdered(docs, document => WordFrequencies(new[] { document }, tokenization, cancellationToken), cancellationToken))
@@ -252,6 +278,13 @@ public sealed partial class TextAnalysisService
         {
             var tokens = Tokenize(document, options, cancellationToken);
             var matches = search is null ? null : SearchCore(document, tokens, search, options, cancellationToken);
+            if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            {
+                var partial = NativeSequences(tokens, matches, n, ClusterNodePosition.Anywhere, [], options, include, cancellationToken);
+                return partial.Rows.Values.Select(c => c.ToRow(cancellationToken))
+                    .Select(r => new NGramRow(r.Pattern, r.Frequency, r.DocumentRange) { Tokens = r.PatternTokens })
+                    .OrderByDescending(r => r.Frequency).ThenBy(r => r.Phrase, StringComparer.Ordinal).ToArray();
+            }
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var matchCursor = 0;
             var stoppedTokens = 0;
@@ -298,6 +331,13 @@ public sealed partial class TextAnalysisService
         var corpusFrequency = new Dictionary<string, long>(StringComparer.Ordinal);
         long hitCount = 0, totalTokens = 0, nodeTokenCount = 0, uniqueExposure = 0;
         var docs = UniqueDocuments(documents);
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+        {
+            var result = NativeCollocates(docs, search, leftWindow, rightWindow, tokenization, include, false, cancellationToken);
+            return new(result.Candidates.Select(row => new CollocateCandidate(row.Word, row.Frequency, row.CorpusFrequency,
+                row.HitWindowCount, row.CoOccurrenceRate, row.UniqueWindowFrequency)).ToArray(),
+                result.HitCount, result.TotalTokens, result.NodeTokenCount, result.UniqueExposureTokens);
+        }
         foreach (var partial in MapDocumentsOrdered(docs,
             document => CollectDocumentLegacyCollocates(document, search, leftWindow, rightWindow, tokenization, cancellationToken), cancellationToken))
         {
@@ -372,18 +412,23 @@ public sealed partial class TextAnalysisService
         Dictionary<string, long> CorpusFrequency, long Hits, long Tokens, long NodeTokens, long UniqueExposure);
 
     private IReadOnlyList<TextMatch> SearchCore(TextDocument document, IReadOnlyList<AnalysisToken> tokens,
-        SearchOptions search, TokenizationOptions tokenization, CancellationToken cancellationToken)
+        SearchOptions search, TokenizationOptions tokenization, CancellationToken cancellationToken, PlotSearchCache? cache = null)
     {
         ArgumentNullException.ThrowIfNull(search);
-        if (search.Advanced is not null) return SearchAdvancedCore(document, tokens, search, tokenization, cancellationToken);
+        if (search.Advanced is not null) return SearchAdvancedCore(document, tokens, search, tokenization, cancellationToken, cache);
         if (string.IsNullOrWhiteSpace(search.Query)) throw new ArgumentException(global::WordZ.Core.CoreText.Text("请输入检索词或表达式。", "Enter a search term or expression."), nameof(search));
         if (search.RegexTimeoutMilliseconds is < 1 or > 60_000) throw new ArgumentOutOfRangeException(nameof(search.RegexTimeoutMilliseconds));
         if (search.MaxMatches is < 1 or > 10_000_000) throw new ArgumentOutOfRangeException(nameof(search.MaxMatches));
         var indexed = TryIndexedLiteral(document, search, tokenization, cancellationToken);
         if (indexed is not null) return indexed;
         var matchingOptions = Prepared(tokenization).Matching(search.CaseSensitive, search.MatchSurface);
-        var view = matchingOptions.LemmatizeEnglish || matchingOptions.ReadPosTags || matchingOptions.Grouping != LexicalGrouping.Surface
-            ? BuildSearchView(document.Text, tokens, matchingOptions) : null;
+        SearchView? view = null;
+        if (matchingOptions.LemmatizeEnglish || matchingOptions.ReadPosTags || matchingOptions.Grouping != LexicalGrouping.Surface)
+        {
+            if (cache is null) view = BuildSearchView(document.Text, tokens, matchingOptions);
+            else if (!cache.Views.TryGetValue(matchingOptions, out view))
+                cache.Views[matchingOptions] = view = BuildSearchView(document.Text, tokens, matchingOptions);
+        }
         var query = search.Query;
         if (matchingOptions.Grouping == LexicalGrouping.Headword && search.Mode == SearchMode.Literal)
         {
@@ -401,6 +446,8 @@ public sealed partial class TextAnalysisService
         };
         var regexOptions = RegexOptions.CultureInvariant | (search.CaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase);
         var regex = Prepared(tokenization).SearchRegex(pattern, regexOptions, search.RegexTimeoutMilliseconds);
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            return NativeSearch(document, tokens, search, query, view, regex, cancellationToken, cache);
         var source = view?.Text ?? document.Text;
         var starts = search.WholeWord ? tokens.Select(t => t.Start).ToHashSet() : null;
         var ends = search.WholeWord ? tokens.Select(t => t.End).ToHashSet() : null;
@@ -470,7 +517,7 @@ public sealed partial class TextAnalysisService
         {
             string lemma;
             if (_customEnglish) { lock (_englishGate) lemma = _english.Lemmatize(normalized.ToLowerInvariant()); }
-            else lemma = _english.Lemmatize(normalized.ToLowerInvariant());
+            else lemma = ((WordNetEnglishLemmatizer)_english).Lemmatize(normalized.ToLowerInvariant(), ExecutionOptions.AnalysisBackend);
             if (options.CaseSensitive && normalized.All(c => !char.IsLetter(c) || char.IsUpper(c))) lemma = lemma.ToUpperInvariant();
             else if (options.CaseSensitive && char.IsUpper(normalized[0])) lemma = char.ToUpperInvariant(lemma[0]) + lemma[1..];
             normalized = lemma;
@@ -494,10 +541,32 @@ public sealed partial class TextAnalysisService
             or >= 0x20000 and <= 0x323AF;
     }
 
-    private static bool IsSentenceBoundary(char ch) => ch is '.' or '!' or '?' or '。' or '！' or '？' or '\r' or '\n' or '；' or ';';
+    private static bool IsSentenceBoundary(string text, int index)
+    {
+        var ch = text[index];
+        return ch == '.' ? !ContinuesEnglishTitle(text, index)
+            : ch is '!' or '?' or '。' or '！' or '？' or '\r' or '\n' or '；' or ';';
+    }
+
+    private static bool ContinuesEnglishTitle(string text, int period)
+    {
+        var start = period;
+        while (start > 0 && char.IsAsciiLetterOrDigit(text[start - 1]))
+        {
+            if (period - start == 4) return false;
+            start--;
+        }
+        if (!EnglishTitles.GetAlternateLookup<ReadOnlySpan<char>>().Contains(text.AsSpan(start, period - start)))
+            return false;
+
+        var next = period + 1;
+        while (next < text.Length && text[next] is not ('\r' or '\n') && char.IsWhiteSpace(text[next])) next++;
+        return next < text.Length && Rune.TryGetRuneAt(text, next, out var firstLetter) && Rune.IsLetter(firstLetter);
+    }
 
     private static IReadOnlyList<TextDocument> UniqueDocuments(IReadOnlyList<TextDocument> documents)
     {
+        if (documents is Storage.FileCorpusSnapshot) return documents;
         ArgumentNullException.ThrowIfNull(documents);
         var unique = new List<TextDocument>();
         var ids = new HashSet<string>(StringComparer.Ordinal);

@@ -126,8 +126,8 @@ public sealed partial class MainWindow
         Put(_plotContent, legend, 0);
         var note = StudioThemedText(_plotStyle.SelectedIndex == 1
             ? (_plotPreferences.Scale == "shared"
-                ? L("统一尺度：所有可见查询共用同一频次上限，可比较柱高。", "Shared scale: visible queries use one frequency maximum; bar heights are comparable.")
-                : L("独立尺度：每行按自身峰值缩放，适合比较分布位置，柱高不代表跨行频次。", "Independent scale: each row uses its own peak; compare distribution, not frequency between rows."))
+                ? L("统一尺度为所有可见查询使用同一频次上限，可按柱高比较。", "A shared scale uses one frequency maximum for all visible queries so you can compare bar heights.")
+                : L("独立尺度按各行的峰值缩放，用于比较命中的分布位置。", "Independent scales use each row’s peak to compare where hits occur."))
             : L("横轴为文本位置 · 点击图形或按 Enter 查看原文 · 图例编号对应各查询行", "The horizontal axis shows document position · click a plot or press Enter for context · legend numbers identify query rows"), "TextFillColorSecondaryBrush");
         note.TextWrapping = TextWrapping.Wrap; note.FontSize = Math.Max(12, _plotPreferences.LabelSize - 1); note.Tag = "plot-styled-text";
         Put(_plotContent, note, 1);
@@ -239,8 +239,12 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildAccessiblePlotTable(ResultColumn[] columns, IReadOnlyList<ResultRow> rows)
     {
+        var widths = MeasureNonKwicResultColumnWidths(columns, rows, ResultCellPadding, _plotPreferences.LabelSize);
+        var padding = new Thickness(ResultCellPadding, 8, ResultCellPadding, 8);
         var headers = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var column in columns) headers.Children.Add(new TextBlock { Text = column.Name, Width = 145, Padding = new Thickness(4, 8, 4, 8), FontSize = _plotPreferences.LabelSize, Tag = "plot-styled-text", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        for (var column = 0; column < columns.Length; column++)
+            headers.Children.Add(new TextBlock { Text = columns[column].Name, Width = widths[column], Padding = padding, FontSize = _plotPreferences.LabelSize,
+                Tag = "plot-styled-text", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextAlignment = TextAlignment.Center });
         var list = new AccessibleResultTable
         {
             ItemsSource = rows, ItemTemplate = PlotRowTemplate, TableColumnCount = columns.Length, SelectionMode = ListViewSelectionMode.Single,
@@ -264,8 +268,9 @@ public sealed partial class MainWindow
             for (var column = 0; column < columns.Length; column++)
             {
                 var value = FormatCell(row.Values[column], columns[column].Format);
-                var cell = new AccessibleResultCell { Table = list, TableRow = index, TableColumn = column, CellValue = value, Width = 145,
-                    Content = UiText.Protect(new TextBlock { Text = value, Padding = new Thickness(4, 8, 4, 8), FontSize = _plotPreferences.LabelSize, Tag = "plot-styled-text", TextTrimming = TextTrimming.CharacterEllipsis }) };
+                var cell = new AccessibleResultCell { Table = list, TableRow = index, TableColumn = column, CellValue = value, Width = widths[column],
+                    Content = UiText.Protect(new TextBlock { Text = value, Padding = padding, FontSize = _plotPreferences.LabelSize,
+                        Tag = "plot-styled-text", TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center }) };
                 AutomationProperties.SetName(cell, L("第 {0} 行，{1}，{2}", "Row {0}, {1}, {2}", index + 1, columns[column].Name, value));
                 cells.Children.Add(cell);
             }
@@ -292,7 +297,7 @@ public sealed partial class MainWindow
             list.SelectedIndex = row; list.ScrollIntoView(list.Items[row]); list.UpdateLayout();
             list.CellAt(row, activeColumn)?.Focus(FocusState.Keyboard); e.Handled = true;
         };
-        var table = new Grid { MinWidth = columns.Length * 145 };
+        var table = new Grid { MinWidth = widths.Sum() };
         table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         table.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         Put(table, headers, 0); Put(table, list, 1);

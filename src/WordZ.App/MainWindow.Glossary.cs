@@ -145,7 +145,7 @@ public sealed partial class MainWindow
             if (entry.Symbols is not null) Section("符号", "Symbols", entry.Symbols);
             if (entry.Calculation is not null) Section("计算示例", "Worked calculation", entry.Calculation);
         }
-        Section("常见误解", "Common pitfalls", entry.Pitfall);
+        Section("解读要点", "Interpretation notes", entry.Pitfall);
         Section("适用条件与本软件约定", "Conditions and app conventions", entry.Conditions);
         panel.Children.Add(new TextBlock { Text = L("参考资料", "Sources"), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         foreach (var source in entry.Sources)
@@ -160,12 +160,6 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(link, L("{0}，在浏览器中打开", "{0}, open in browser", source.Title));
             panel.Children.Add(link);
         }
-        panel.Children.Add(new TextBlock
-        {
-            Text = L("以上是结合本软件实现编写的摘要；外部资料不代表与其他软件的每个计数约定完全相同。",
-                "These summaries describe this app's implementation; external references do not imply identical counting conventions in other software."),
-            FontSize = 12, Opacity = .6, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
-        });
         return new ScrollViewer { Content = panel, MaxHeight = compact ? 620 : double.PositiveInfinity, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
 

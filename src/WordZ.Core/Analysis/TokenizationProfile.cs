@@ -31,7 +31,7 @@ public sealed partial class TextAnalysisService
         options ??= new();
         var canonical = new
         {
-            Version = 3, options.CaseSensitive, options.LemmatizeEnglish, options.RespectSentenceBoundaries,
+            Version = 4, options.CaseSensitive, options.LemmatizeEnglish, options.RespectSentenceBoundaries,
             options.Grouping, options.ReadPosTags, options.PosDelimiter, options.TokenPattern,
             options.TokenPatternTimeoutMilliseconds, options.ExcludePunctuation, options.AllowlistMode,
             Headwords = options.HeadwordMap?.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new[] { p.Key, p.Value }).ToArray(),
@@ -56,7 +56,7 @@ public sealed partial class TextAnalysisService
         options ??= new();
         var canonical = new
         {
-            TokenIndexVersion = 1, options.CaseSensitive, options.LemmatizeEnglish,
+            TokenIndexVersion = 2, options.CaseSensitive, options.LemmatizeEnglish,
             options.Grouping, options.ReadPosTags, options.PosDelimiter, options.TokenPattern,
             options.TokenPatternTimeoutMilliseconds, options.ExcludePunctuation,
             Headwords = options.HeadwordMap?.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new[] { p.Key, p.Value }).ToArray(),
@@ -72,6 +72,8 @@ public sealed partial class TextAnalysisService
         var counts = new Dictionary<(string Group, string Surface, string Headword, string? Pos), (long Count, HashSet<string> Documents)>();
         var included = CandidateFilter(options);
         var docs = UniqueDocuments(documents);
+        if (docs.Count == 1 && NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            return CountNativeLexicalMembers(docs[0], options, included, cancellationToken);
         if (docs.Count > 1)
         {
             foreach (var partial in MapDocumentsOrdered(docs,

@@ -8,7 +8,7 @@ namespace WordZ.Core.Analysis;
 /// a WordNet lemma. Unknown words remain intact. This is not a contextual POS tagger: ambiguous
 /// forms use verb, noun, adjective, adverb priority. English-only; other languages remain intact.
 /// </summary>
-public sealed class WordNetEnglishLemmatizer : IEnglishLemmatizer
+public sealed partial class WordNetEnglishLemmatizer : IEnglishLemmatizer
 {
     private static readonly Lazy<Lexicon[]> Lexicons = new(LoadLexicons);
     private static readonly (string Suffix, string Replacement)[] VerbRules =
@@ -18,12 +18,15 @@ public sealed class WordNetEnglishLemmatizer : IEnglishLemmatizer
     private static readonly (string Suffix, string Replacement)[] AdjectiveRules =
         [("er", ""), ("est", ""), ("er", "e"), ("est", "e")];
 
-    public string Lemmatize(string word)
+    public string Lemmatize(string word) => Lemmatize(word, AnalysisBackend.Auto);
+
+    internal string Lemmatize(string word, AnalysisBackend backend)
     {
         ArgumentNullException.ThrowIfNull(word);
         if (word.Length == 0) return word;
         var lower = word.ToLowerInvariant();
         if (lower.Any(c => c is not (>= 'a' and <= 'z'))) return lower;
+        if (NativeAnalysisEngine.ShouldUse(backend)) return NativeLemma(lower);
         var dictionaries = Lexicons.Value;
         // Check exceptions before rules, as specified by Princeton Morphy.
         foreach (var lexicon in dictionaries)

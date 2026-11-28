@@ -70,8 +70,7 @@ public sealed class LibraryImportService(CorpusRepository repository,
                 var text = prepared.Result.Text!;
                 cancellationToken.ThrowIfCancellationRequested();
                 operation = "import.persist";
-                var result = await repository.ImportUniqueDocumentAsync(text.Name, text.Text, text.SourcePath,
-                    folderId, options.UpdateTrackedSource, cancellationToken);
+                var result = await repository.ImportUniqueDocumentAsync(text, folderId, options.UpdateTrackedSource, cancellationToken);
                 if (result.Added || result.Updated) imported++; else skipped++;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }

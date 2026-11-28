@@ -73,12 +73,38 @@ public sealed partial class MainWindow
         if (session.Result is null) { session.Documents = []; session.View = null; session.Workflow = null; }
         // Keep parameters for all tools, but bound retained text/result snapshots.
         var retained = _analysisSessions.Values.Where(s => s.Result is not null).OrderByDescending(s => s.Stamp).ToArray();
-        long characters = 0;
+        var budget = new ResultRetentionBudget();
         for (var i = 0; i < retained.Length; i++)
         {
-            characters += retained[i].Documents.Sum(d => (long)d.Text.Length);
-            if (i >= 4 || characters > 64L * 1024 * 1024 || retained[i].Result!.Rows.Count > 100000)
+            if (!budget.TryRetain(retained[i]))
             { retained[i].Result = null; retained[i].Documents = []; retained[i].View = null; retained[i].Workflow = null; }
+        }
+    }
+
+    // Memory-resident text and disk-backed versions have separate budgets. Reading a
+    // session's size must never load document bodies on the dispatcher thread.
+    private sealed class ResultRetentionBudget
+    {
+        private int _count;
+        private long _memoryCharacters, _diskCharacters;
+
+        public bool TryRetain(AnalysisSession session)
+        {
+            if (_count >= 4 || session.Result?.Rows is { Count: > 100000 } and not IImmutableResultRows) return false;
+            if (session.Documents is WordZ.Core.Storage.FileCorpusSnapshot snapshot)
+            {
+                long size = snapshot.CharacterCount;
+                if (size > (1L << 30) - _diskCharacters) return false;
+                _diskCharacters += size;
+            }
+            else
+            {
+                long size = session.Documents.Sum(d => (long)d.Text.Length);
+                if (size > (64L << 20) - _memoryCharacters) return false;
+                _memoryCharacters += size;
+            }
+            _count++;
+            return true;
         }
     }
 
@@ -130,6 +156,8 @@ public sealed partial class MainWindow
     private void InvalidateAnalysisSessions()
     {
         _catalogRevision++;
+        _diskAnalysisSources = null;
+        _smallAnalysisSources = null;
         foreach (var session in _analysisSessions.Values) { session.Result = null; session.Documents = []; session.View = null; session.Workflow = null; }
         ClearKwicWorkflowState();
         if (IsAnalysisRoute(_route) && _lastCompletedCalculation is not null && _analysisChangedHint is not null)

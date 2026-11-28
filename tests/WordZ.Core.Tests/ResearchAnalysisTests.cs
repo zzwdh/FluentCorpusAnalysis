@@ -54,15 +54,21 @@ public sealed class ResearchAnalysisTests
     public void WordAndCharacterContextsRetainNearestFirstSortWordsAndUnicodeEdges()
     {
         var document = Doc("🙂Alpha, beta NODE γ! tail");
-        var words = Assert.Single(Analysis.ResearchKwic([document], new SearchOptions("node"), 1, ContextUnit.Words));
+        var words = Assert.Single(Analysis.ResearchKwic([document], new SearchOptions("node"), contextSize: 1));
         Assert.Equal("beta ", words.Hit.Left);
         Assert.Equal(" γ", words.Hit.Right);
         Assert.Equal(new[] { "beta", "alpha" }, words.LeftWords);
         Assert.Equal(new[] { "γ", "tail" }, words.RightWords);
+        var edgeContext = Assert.Single(Analysis.ResearchKwic([document], new SearchOptions("node")));
+        Assert.Equal("Alpha, beta ", edgeContext.Hit.Left);
+        Assert.Equal(" γ! tail", edgeContext.Hit.Right);
         var emptyContext = Assert.Single(Analysis.ResearchKwic([document], new SearchOptions("node"), 0, ContextUnit.Words));
         Assert.Empty(emptyContext.Hit.Left);
         Assert.Empty(emptyContext.Hit.Right);
-        var emoji = Assert.Single(Analysis.ResearchKwic([Doc("🙂node🚀")], new SearchOptions("node"), 1));
+        var noNeighborWords = Assert.Single(Analysis.ResearchKwic([Doc("🙂node🚀")], new SearchOptions("node")));
+        Assert.Empty(noNeighborWords.Hit.Left);
+        Assert.Empty(noNeighborWords.Hit.Right);
+        var emoji = Assert.Single(Analysis.ResearchKwic([Doc("🙂node🚀")], new SearchOptions("node"), 1, ContextUnit.Characters));
         Assert.Equal("🙂", emoji.Hit.Left);
         Assert.Equal("🚀", emoji.Hit.Right);
     }

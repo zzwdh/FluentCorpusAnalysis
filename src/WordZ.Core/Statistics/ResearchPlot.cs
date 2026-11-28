@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using WordZ.Core.Analysis;
+using System.Runtime.InteropServices;
 
 namespace WordZ.Core.Statistics;
 
@@ -51,6 +53,10 @@ public static class ResearchPlot
         int binCount = 10,
         double normalizationBase = 10_000,
         CancellationToken cancellationToken = default)
+        => Analyze(document, tokens, matches, binCount, normalizationBase, cancellationToken, AnalysisBackend.Auto);
+
+    public static ResearchPlotStatistics Analyze(TextDocument document, IReadOnlyList<AnalysisToken> tokens, IReadOnlyList<TextMatch> matches,
+        int binCount, double normalizationBase, CancellationToken cancellationToken, AnalysisBackend backend)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(document.Text);
@@ -70,7 +76,7 @@ public static class ResearchPlot
             starts[index] = token.Start;
             ends[index] = token.End;
         }
-        return AnalyzeTokenStarts(document, starts, matches, binCount, normalizationBase, cancellationToken, ends);
+        return AnalyzeTokenStarts(document, starts, matches, binCount, normalizationBase, cancellationToken, ends, backend);
     }
 
     /// <summary>
@@ -86,6 +92,11 @@ public static class ResearchPlot
         double normalizationBase = 10_000,
         CancellationToken cancellationToken = default,
         IReadOnlyList<int>? tokenEnds = null)
+        => AnalyzeTokenStarts(document, tokenStarts, matches, binCount, normalizationBase, cancellationToken, tokenEnds, AnalysisBackend.Auto);
+
+    public static ResearchPlotStatistics AnalyzeTokenStarts(TextDocument document, IReadOnlyList<int> tokenStarts,
+        IReadOnlyList<TextMatch> matches, int binCount, double normalizationBase, CancellationToken cancellationToken,
+        IReadOnlyList<int>? tokenEnds, AnalysisBackend backend)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(document.Text);
@@ -112,22 +123,45 @@ public static class ResearchPlot
         var coordinateCount = tokenCoordinates ? tokenStarts.Count : document.Text.Length;
         var actualBinCount = Math.Min(binCount, Math.Max(1, coordinateCount));
         var frequencies = new long[actualBinCount];
-        var seen = new HashSet<(int Start, int Length)>();
-        foreach (var match in matches)
+        var native = NativeAnalysisEngine.ShouldUse(backend);
+        var spans = native ? new SourceSpan[matches.Count] : null;
+        var seen = native ? null : new HashSet<(int, int)>();
+        bool sorted = true;
+        for (var i = 0; i < matches.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var match = matches[i];
             if (match is null || match.DocumentId != document.Id || match.Start < 0 || match.Length <= 0
                 || match.Start > document.Text.Length - match.Length)
                 throw new ArgumentException("Matches must be positive source spans in the selected document.", nameof(matches));
-            if (!seen.Add((match.Start, match.Length)))
+            if (spans is not null)
+            {
+                spans[i] = new(match.Start, match.Length);
+                if (i > 0 && (match.Start < spans[i-1].Start || (match.Start == spans[i-1].Start && match.Length < spans[i-1].Length))) sorted = false;
+                continue;
+            }
+            if (!seen!.Add((match.Start, match.Length)))
                 continue;
             var coordinate = tokenCoordinates ? FindTokenAtOrAfter(tokenStarts, tokenEnds, match.Start) : match.Start;
             var index = (int)((long)coordinate * actualBinCount / coordinateCount);
             frequencies[Math.Min(index, actualBinCount - 1)]++;
         }
-
+        PlotSummary summary;
+        if (spans is not null)
+        {
+            var positions = tokenEnds ?? tokenStarts;
+            var buffer = positions is ImmutableArray<int> immutable ? ImmutableCollectionsMarshal.AsArray(immutable)! : positions as int[] ?? positions.ToArray();
+            summary = PlotApi.Calculate(buffer, tokenEnds is not null, coordinateCount,
+                spans, sorted, frequencies, cancellationToken);
+        }
+        else
+        {
+            var total = seen!.Count;
+            var meanCount = (double)total / actualBinCount;
+            var sd = Math.Sqrt(frequencies.Sum(value => Math.Pow(value - meanCount, 2)) / actualBinCount);
+            summary = new(total, frequencies.Count(value => value > 0), sd);
+        }
         var bins = new ResearchPlotBin[actualBinCount];
-        var occupied = 0;
         for (var index = 0; index < actualBinCount; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -139,13 +173,9 @@ public static class ResearchPlot
             bins[index] = new ResearchPlotBin(index, tokenCoordinates ? start : 0, tokenCount,
                 startCharacter, endCharacter, frequencies[index],
                 tokenCount > 0 ? (double)frequencies[index] / tokenCount * normalizationBase : null);
-            if (frequencies[index] > 0)
-                occupied++;
         }
-        var frequency = seen.Count;
+        var (frequency, occupied, standardDeviation) = summary;
         var mean = (double)frequency / actualBinCount;
-        var variance = frequencies.Sum(value => Math.Pow(value - mean, 2)) / actualBinCount;
-        var standardDeviation = Math.Sqrt(variance);
         double? coefficient = frequency > 0 ? standardDeviation / mean : null;
         double? d = coefficient.HasValue && actualBinCount > 1
             ? Math.Clamp(1 - coefficient.Value / Math.Sqrt(actualBinCount - 1), 0, 1) : null;
@@ -156,6 +186,41 @@ public static class ResearchPlot
             CoordinateBasis = tokenCoordinates ? PlotCoordinateBasis.Tokens : PlotCoordinateBasis.Characters,
             NormalizationBase = normalizationBase
         };
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SourceSpan(int Start, int Length);
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct PlotSummary(int Frequency, int Occupied, double StandardDeviation);
+
+    private static unsafe class PlotApi
+    {
+        private static readonly delegate* unmanaged[Cdecl]<int*, nuint, byte, int, SourceSpan*, nuint, byte, long*, nuint, PlotSummary*,
+            delegate* unmanaged[Cdecl]<nint, int>, nint, int> Count =
+            (delegate* unmanaged[Cdecl]<int*, nuint, byte, int, SourceSpan*, nuint, byte, long*, nuint, PlotSummary*,
+            delegate* unmanaged[Cdecl]<nint, int>, nint, int>)NativeAnalysisEngine.Export("fca_plot_bins");
+
+        internal static PlotSummary Calculate(int[] positions, bool useEnds, int coordinateCount, SourceSpan[] spans,
+            bool sorted, long[] frequencies, CancellationToken cancellationToken)
+        {
+            var handle = cancellationToken.CanBeCanceled ? GCHandle.Alloc(cancellationToken) : default;
+            try
+            {
+                fixed (int* tokens = positions)
+                fixed (SourceSpan* hits = spans)
+                fixed (long* bins = frequencies)
+                {
+                    PlotSummary result;
+                    var status = Count(tokens, (nuint)positions.Length, useEnds ? (byte)1 : (byte)0, coordinateCount,
+                        hits, (nuint)spans.Length, sorted ? (byte)1 : (byte)0, bins, (nuint)frequencies.Length, &result,
+                        handle.IsAllocated ? &NativeAnalysisEngine.IsCancelled : null, GCHandle.ToIntPtr(handle));
+                    if (status == 1) throw new OperationCanceledException(cancellationToken);
+                    if (status != 0) throw new InvalidOperationException($"The Rust plot calculation failed (status {status}).");
+                    return result;
+                }
+            }
+            finally { if (handle.IsAllocated) handle.Free(); }
+        }
     }
 
     private static int CeilingDivide(long numerator, int denominator) => (int)((numerator + denominator - 1) / denominator);

@@ -7,6 +7,28 @@ public sealed class CorpusProfileTests
     private static readonly TextAnalysisService Analysis = new();
     private static TextDocument Doc(string id, string text) => new(id, id + ".txt", text);
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(@"[\p{L}]+")]
+    [InlineData(@"Mr\.|[\p{L}]+")]
+    public void TitlePeriodsKeepNamesInTheSameSentence(string? tokenPattern)
+    {
+        var document = Doc("titles", "Mr.Jin met Dr. Jin.Ms.Lee greeted PROF. Ng! XMr.Jin left. Mr.\r\nJin returned.");
+        var options = new TokenizationOptions { TokenPattern = tokenPattern };
+        var profile = Analysis.AnalyzeCorpus([document], options);
+        Assert.Equal(6, profile.Overview.SentenceCount);
+        var jin = Assert.Single(profile.Rows, row => row.Word == "jin");
+        Assert.Equal(4, jin.Frequency);
+        Assert.Equal(3, jin.SentenceRange);
+
+        var tokens = Analysis.Tokenize(document, options);
+        Assert.Equal(tokens[0].SentenceIndex, tokens[1].SentenceIndex);
+        Assert.All(tokens, token => Assert.Equal(token.Surface, document.Text.Substring(token.Start, token.Length)));
+        var ngrams = Analysis.NGrams([document], 2, options);
+        Assert.Contains(ngrams, row => row.Phrase == "dr jin");
+        Assert.DoesNotContain(ngrams, row => row.Phrase is "jin ms" or "xmr jin");
+    }
+
     [Fact]
     public void FrequencyRanksAndSentenceRangesDeduplicateWithinSentencesAndSelections()
     {

@@ -8,15 +8,15 @@
 
 1. **设置：可用，但信息组织偏弱。** 外观、词表、监控、任务、更新与数据放在同一条长表单；大窗口中内容集中在窄列，标题与表单脱节。屏幕截图只能说明布局，不能证明屏幕阅读器行为。
 
-   设置页原始截图（本地历史归档）
+   [设置页原始截图](<D:/Desktop/WordCopus WinUI/work/uiux-redesign/audit/01-settings.png>)
 
 2. **语料库：操作负担较高。** 两排常驻按钮同时呈现导入、移动、删除、回收站、示例和整理。未选择文本时仍显示批量动作；文件夹、字符数等挤在副标题里，大窗口空间没有形成明确分区。
 
-   语料库原始截图（本地历史归档）
+   [语料库原始截图](<D:/Desktop/WordCopus WinUI/work/uiux-redesign/audit/02-library.png>)
 
 3. **词频结果：数据齐全，阅读与操作层级不足。** 重复参数占据顶部，四种导出直接并排；词条与数字的对齐和分隔不足。导航没有按研究任务分组。
 
-   词频页原始截图（本地历史归档）
+   [词频页原始截图](<D:/Desktop/WordCopus WinUI/work/uiux-redesign/audit/03-frequency.png>)
 
 ## 已实现的设计
 
@@ -38,7 +38,7 @@ Release x64 自包含构建：`../dist/WordZ-0.3.0-final/WordZ.exe`，版本 0.3
 
 用户按下物理 Esc 后停止桌面控制，因此最终版本的截图对比、原生表头拖动、大小窗口和完整键盘路径尚未完成复验。不能据此声称最终视觉和无障碍验收已完成。通知和 Store 的既有验收边界见 `DESKTOP-INTEGRATION.md`。
 
-重构前源文件快照保存在 `work/uiux-redesign/source-before/`。
+重构前源文件快照保存在 `D:/Desktop/WordCopus WinUI/work/uiux-redesign/source-before/`。
 
 ## 设计依据
 

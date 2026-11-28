@@ -2,12 +2,15 @@ using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using WordZ.Core.Analysis;
+using WordZ.Core.Storage;
 using WordZ.Core.Statistics;
 
 namespace WordZ.App;
 
 public sealed partial class MainWindow
 {
+    private (long Revision, HashSet<long> Ids, FileCorpusSnapshot Snapshot)? _diskAnalysisSources;
+    private (long Revision, HashSet<long> Ids, Dictionary<long, TextDocument> Documents)? _smallAnalysisSources;
     private ComboBox _targetScope = null!, _referenceScope = null!, _searchMode = null!;
     private AutoSuggestBox _query = null!;
     private CheckBox _caseSensitive = null!, _wholeWord = null!, _lemmatize = null!;
@@ -26,9 +29,11 @@ public sealed partial class MainWindow
     private Grid _analysisCommandLayout = null!;
     private Panel _analysisPrimaryControls = null!, _analysisActionBar = null!;
     private StackPanel _analysisOptionsHost = null!;
+    private string SequenceLengthLabel => L("N（词数）", "N (words)");
 
     private void ShowAnalysisPage(string route)
     {
+        var isSequence = route is "ngram" or "cluster";
         var title = route switch
         {
             "frequency" => "Frequency", "kwic" => "KWIC", "plot" => "Plot",
@@ -47,13 +52,20 @@ public sealed partial class MainWindow
         _caseSensitive = new CheckBox { Content = "Case Sensitive", IsChecked = false };
         _useStopwords = new CheckBox { Content = "Stopwords", IsChecked = _analysisPreferences.UseStopwords };
         ToolTipService.SetToolTip(_useStopwords, L("在设置中编辑词表；过滤统计候选。", "Edit the word list in Settings; filters statistical candidates."));
-        var scopeBar = Horizontal(Labeled(route is "compare" or "keyword" ? "Target Corpus A" : "Corpus Scope", _targetScope));
-        if (route is "compare" or "keyword") scopeBar.Children.Add(Labeled("Reference Corpus B", _referenceScope));
         _analysisScopeCaption = StudioThemedText("", "TextFillColorSecondaryBrush");
-        _analysisScopeCaption.FontSize = 12; _analysisScopeCaption.VerticalAlignment = VerticalAlignment.Bottom;
-        _analysisScopeCaption.Margin = new Thickness(0, 0, 0, 8); _analysisScopeCaption.TextWrapping = TextWrapping.Wrap;
-        scopeBar.Children.Add(_analysisScopeCaption);
-        parameters.Children.Add(scopeBar);
+        _analysisScopeCaption.FontSize = 12;
+        _analysisScopeCaption.VerticalAlignment = isSequence ? VerticalAlignment.Center : VerticalAlignment.Bottom;
+        _analysisScopeCaption.Margin = new Thickness(0, 0, 0, isSequence ? 0 : 8);
+        _analysisScopeCaption.TextWrapping = TextWrapping.Wrap;
+        var targetScopeInput = Labeled(route is "compare" or "keyword" ? "Target Corpus A" : "Corpus Scope", _targetScope,
+            isSequence ? _analysisScopeCaption : null);
+        if (!isSequence)
+        {
+            var scopeBar = Horizontal(targetScopeInput);
+            if (route is "compare" or "keyword") scopeBar.Children.Add(Labeled("Reference Corpus B", _referenceScope));
+            scopeBar.Children.Add(_analysisScopeCaption);
+            parameters.Children.Add(scopeBar);
+        }
         _query = new AutoSuggestBox { Width = 340, PlaceholderText = L("输入词或短语", "Enter a word or phrase"), QueryIcon = new SymbolIcon(Symbol.Find) };
         _searchMode = new ComboBox { Width = 125, ItemsSource = new[] { "Literal Search", "Wildcard", "Regex" }, SelectedIndex = 0 };
         _wholeWord = new CheckBox { Content = "Whole Word", IsChecked = true };
@@ -72,16 +84,29 @@ public sealed partial class MainWindow
         {
             controls.Children.Add(Labeled("Normalization Base", _normalization));
         }
-        if (route is "kwic" or "plot" or "cluster" or "collocate")
+        if (route is "kwic" or "plot" or "collocate")
         {
             controls.Children.Add(Labeled("Query", _query)); controls.Children.Add(Labeled("Search Mode", _searchMode));
         }
-        if (route is "ngram" or "cluster") controls.Children.Add(Labeled("N", _n));
+        if (isSequence)
+        {
+            controls.AlignItemsToBottom = true;
+            controls.Children.Add(targetScopeInput);
+            controls.Children.Add(Labeled(SequenceLengthLabel, _n));
+        }
         var options = new StackPanel { Spacing = 10, MinWidth = 260, MaxWidth = 500 };
         _analysisOptionsHost = options;
         var basicOptions = new StackPanel { Spacing = 10 };
-        basicOptions.Children.Add(Horizontal(_lemmatize, TermHelpButton("Lemmatization"), _caseSensitive, TermHelpButton("Case Sensitive"), _useStopwords, TermHelpButton("Stopwords")));
-        if (route is "kwic" or "plot" or "cluster" or "collocate") basicOptions.Children.Add(_wholeWord);
+        var tokenizationControls = Horizontal(_lemmatize, TermHelpButton("Lemmatization"));
+        if (route != "cluster")
+        {
+            tokenizationControls.Children.Add(_caseSensitive);
+            tokenizationControls.Children.Add(TermHelpButton("Case Sensitive"));
+        }
+        tokenizationControls.Children.Add(_useStopwords);
+        tokenizationControls.Children.Add(TermHelpButton("Stopwords"));
+        basicOptions.Children.Add(tokenizationControls);
+        if (route is "kwic" or "plot" or "collocate") basicOptions.Children.Add(_wholeWord);
         if (route == "frequency") basicOptions.Children.Add(Labeled("STTR Segment Size", _sttrSegment));
         if (route == "collocate") basicOptions.Children.Add(Horizontal(Labeled("Left Window", _leftWindow), Labeled("Right Window", _rightWindow)));
         options.Children.Add(AnalysisOptionGroup(L("文本与匹配", "Text and matching"), basicOptions, true));
@@ -94,24 +119,40 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settings, L("分析设置：文本、筛选和高级条件", "Analysis settings: text, filters and advanced conditions"));
         _run.VerticalAlignment = VerticalAlignment.Bottom; _cancel.VerticalAlignment = VerticalAlignment.Bottom; _busy.VerticalAlignment = VerticalAlignment.Bottom;
         var actions = Horizontal(_run, settings, _cancel, _busy); _analysisActionBar = actions;
+        actions.AlignItemsToBottom = isSequence;
         _analysisCommandLayout = new Grid { ColumnSpacing = 18, RowSpacing = 10 };
         _analysisCommandLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _analysisCommandLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _analysisCommandLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _analysisCommandLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Put(_analysisCommandLayout, controls, 0); Put(_analysisCommandLayout, actions, 0, 1);
+        Put(_analysisCommandLayout, controls, 0);
         actions.VerticalAlignment = VerticalAlignment.Bottom;
-        var queryControl = _query;
-        _analysisCommandLayout.SizeChanged += (_, e) =>
+        if (isSequence)
         {
-            var narrow = e.NewSize.Width < 820;
-            Grid.SetColumnSpan(controls, narrow ? 2 : 1);
-            Grid.SetRow(actions, narrow ? 1 : 0); Grid.SetColumn(actions, narrow ? 0 : 1);
-            Grid.SetColumnSpan(actions, narrow ? 2 : 1);
-            queryControl.Width = Math.Clamp(e.NewSize.Width - 24, 180, 340);
-        };
+            Grid.SetColumnSpan(controls, 2);
+            controls.Children.Add(actions);
+            if (route == "cluster")
+            {
+                var queryBar = BuildClusterQueryBar();
+                Put(_analysisCommandLayout, queryBar, 1);
+                Grid.SetColumnSpan(queryBar, 2);
+            }
+        }
+        else
+        {
+            Put(_analysisCommandLayout, actions, 0, 1);
+            var queryControl = _query;
+            _analysisCommandLayout.SizeChanged += (_, e) =>
+            {
+                var narrow = e.NewSize.Width < 820;
+                Grid.SetColumnSpan(controls, narrow ? 2 : 1);
+                Grid.SetRow(actions, narrow ? 1 : 0); Grid.SetColumn(actions, narrow ? 0 : 1);
+                Grid.SetColumnSpan(actions, narrow ? 2 : 1);
+                queryControl.Width = Math.Clamp(e.NewSize.Width - 24, 180, 340);
+            };
+        }
         var targetScope = _targetScope; var referenceScope = _referenceScope;
-        scopeBar.SizeChanged += (_, e) =>
+        parameters.SizeChanged += (_, e) =>
         {
             var width = Math.Clamp(e.NewSize.Width - 16, 160, 240);
             targetScope.Width = width; referenceScope.Width = width;
@@ -185,7 +226,9 @@ public sealed partial class MainWindow
         {
             await operation.EnterAsync();
             ConfigureAnalysisExecution();
-            var linkedIds = linkedDocuments?.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+            var linkedIds = linkedDocuments is FileCorpusSnapshot linkedSnapshot
+                ? Enumerable.Range(0, linkedSnapshot.Count).Select(linkedSnapshot.GetId).ToHashSet(StringComparer.Ordinal)
+                : linkedDocuments?.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
             var infos = linkedIds is null ? await DocumentsForScopeAsync(scope, token) : _documents.Where(d => linkedIds.Contains(d.Id.ToString())).ToArray();
             if (metadataFilter is not null)
             {
@@ -198,11 +241,44 @@ public sealed partial class MainWindow
             var referenceInfos = route is "compare" or "keyword" ? await DocumentsForScopeAsync(referenceScope, token) : [];
             if (infos.Count == 0) throw new InvalidOperationException(L("所选分析范围没有文本。请导入或选择语料。", "The selected scope has no documents. Import or select a corpus."));
             if (route is "compare" or "keyword" && referenceList is null && referenceInfos.Count == 0) throw new InvalidOperationException(L("参照语料 B 没有文本。", "Reference Corpus B has no documents."));
-            if (infos.Concat(referenceInfos).DistinctBy(d => d.Id).Sum(d => d.Utf8ByteCount) > 200L * 1024 * 1024)
-                throw new InvalidOperationException(L("当前首版单次分析范围请控制在 200 MB 正文以内，可通过语料集缩小范围。", "A single analysis supports up to 200 MB of text. Use corpus sets to narrow the scope."));
-            var selectedIds = infos.Select(d => d.Id.ToString()).ToHashSet(StringComparer.Ordinal);
-            var documents = linkedDocuments?.Where(d => selectedIds.Contains(d.Id)).ToArray() ?? await LoadAnalysisDocumentsAsync(infos, token);
-            var references = await LoadAnalysisDocumentsAsync(referenceInfos, token);
+            long bytes = infos.Concat(referenceInfos).DistinctBy(d => d.Id).Sum(d => d.Utf8ByteCount);
+            int limitMiB = route is "frequency" or "kwic" ? 1024 : 200;
+            if (bytes > (long)limitMiB * 1024 * 1024)
+                throw new InvalidOperationException(L("当前工具单次可分析 {0:N0} MiB 正文，请缩小语料范围。", "This tool supports {0:N0} MiB per analysis. Select a smaller corpus.", limitMiB));
+            IReadOnlyList<TextDocument> documents, references;
+            if (linkedDocuments is null && bytes >= 8L * 1024 * 1024)
+            {
+                var ids = infos.Concat(referenceInfos).Select(d => d.Id).Distinct().ToArray();
+                if (_diskAnalysisSources is not { } cache || cache.Revision != revision || !cache.Ids.IsSupersetOf(ids))
+                {
+                    var snapshot = await Task.Run(() => FileCorpusSnapshot.Capture(_repository, ids, token), token);
+                    _diskAnalysisSources = (revision, ids.ToHashSet(), snapshot);
+                }
+                var version = _diskAnalysisSources.Value.Snapshot;
+                documents = version.SelectOrdered(infos.Select(d => d.Id));
+                references = version.SelectOrdered(referenceInfos.Select(d => d.Id));
+            }
+            else if (linkedDocuments is not null)
+            {
+                var selectedIds = infos.Select(d => d.Id.ToString()).ToHashSet(StringComparer.Ordinal);
+                documents = linkedDocuments is FileCorpusSnapshot pinned ? pinned.SelectIds(selectedIds) :
+                    linkedDocuments.Where(d => selectedIds.Contains(d.Id)).ToArray();
+                references = [];
+            }
+            else
+            {
+                var ids = infos.Concat(referenceInfos).Select(d => d.Id).ToHashSet();
+                if (_smallAnalysisSources is not { } cache || cache.Revision != revision || !cache.Ids.IsSupersetOf(ids))
+                {
+                    var loaded = await _repository.LoadDocumentsAsync(ids.ToArray(), token);
+                    var byId = loaded.Where(d => d.DeletedAt is null)
+                        .ToDictionary(d => d.Id, d => new TextDocument(d.Id.ToString(), d.Name, d.Text));
+                    _smallAnalysisSources = (revision, ids, byId);
+                }
+                var source = _smallAnalysisSources.Value.Documents;
+                documents = infos.Where(d => source.ContainsKey(d.Id)).Select(d => source[d.Id]).ToArray();
+                references = referenceInfos.Where(d => source.ContainsKey(d.Id)).Select(d => source[d.Id]).ToArray();
+            }
             _status.Text = L("正在分词与计算，可随时取消…", "Tokenizing and calculating; you can cancel at any time…");
             // Only record an actual calculation after the query and corpus scope have
             // passed validation. Parameters and corpus contents never enter diagnostics.
@@ -217,7 +293,8 @@ public sealed partial class MainWindow
             }, token);
             token.ThrowIfCancellationRequested();
             if (generation != _generation || route != _route) { usageOutcome = "canceled"; return; }
-            _lastAnalysisDocuments = documents.Concat(references).DistinctBy(d => d.Id).ToArray();
+            _lastAnalysisDocuments = references.Count == 0 ? documents : documents is FileCorpusSnapshot a && references is FileCorpusSnapshot b
+                ? a.Union(b) : documents.Concat(references).DistinctBy(d => d.Id).ToArray();
             _lastTokenization = request.Tokenization;
             _corpusOverview = result.Overview;
             _lastCompletedCalculation = result;
@@ -325,11 +402,11 @@ public sealed partial class MainWindow
             if (values.Any(v => !double.IsFinite(v) || v < 0 || v != Math.Truncate(v))) throw new InvalidOperationException(L("四格计数必须是非负整数。", "All four cell counts must be nonnegative integers."));
             var r = ContingencyTable.Analyze(a.Value, b.Value, c.Value, d.Value, yates.IsChecked == true);
             var warning = r.IsDegenerate
-                ? L("\n\n某一边际为零，没有可比较的信息。", "\n\nA marginal total is zero; the table contains no comparable information.")
+                ? L("\n\n存在总计为 0 的行或列。独立性检验需要各行各列的总计均大于 0。", "\n\nA row or column total is 0. The independence test requires positive totals in every row and column.")
                 : r.HasSmallExpectedCounts
-                    ? L("\n\n存在小于 5 的 Expected Count，渐近 Chi-square p-value 需谨慎解释。", "\n\nSome Expected Counts are below 5; interpret the asymptotic Chi-square p-value with caution.") : "";
+                    ? L("\n\n存在小于 5 的 Expected Count，渐近 Chi-square p-value 的近似精度可能降低。", "\n\nExpected Counts below 5 can reduce the accuracy of the asymptotic Chi-square p-value.") : "";
             var underflow = r.PValue == 0
-                ? L("\n\n<5e-324 表示机器表示范围下溢，不代表数学上严格为零。", "\n\n<5e-324 indicates numeric underflow, not an exact mathematical zero.") : "";
+                ? L("\n\n<5e-324 表示计算值小于浮点数能表示的最小正值。", "\n\n<5e-324 indicates that the computed value fell below the smallest positive floating-point value.") : "";
             result.Text = L("χ² = {0:G10}    df = {1}\np（未作多重比较校正）= {2}\n\nExpected Counts\nTarget Word：A {3:G8} / B {4:G8}\nOther Words：A {5:G8} / B {6:G8}{7}{8}",
                 "χ² = {0:G10}    df = {1}\np (without multiple-comparison correction) = {2}\n\nExpected Counts\nTarget Word: A {3:G8} / B {4:G8}\nOther Words: A {5:G8} / B {6:G8}{7}{8}",
                 r.ChiSquare, r.DegreesOfFreedom, FormatPValue(r.PValue), r.ExpectedA, r.ExpectedB, r.ExpectedC, r.ExpectedD,

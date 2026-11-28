@@ -19,6 +19,33 @@ public sealed partial class TextAnalysisService
         tokenization = PrepareTokenization(tokenization);
         var include = CandidateFilter(tokenization);
         var docs = UniqueDocuments(documents);
+        var profile = NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend)
+            ? AnalyzeNativeCorpus(docs, tokenization, sttrSegmentSize, cancellationToken)
+            : AnalyzeManagedCorpus(docs, tokenization, sttrSegmentSize, cancellationToken).AsCounts();
+        var included = profile.OrderedRows(include);
+        var rows = new CorpusFrequencyRow[profile.Types];
+        int rowCount = 0;
+        long includedTokens = 0;
+        foreach (var word in included)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            includedTokens += word.Frequency;
+            rows[rowCount] = new(rowCount + 1, word.Word, word.Frequency,
+                profile.Tokens == 0 ? 0 : word.Frequency / (double)profile.Tokens * normalizationBase,
+                word.SentenceRange, profile.Sentences == 0 ? 0 : word.SentenceRange / (double)profile.Sentences * normalizationBase,
+                word.DocumentCount);
+            rowCount++;
+        }
+        if (rowCount != rows.Length) Array.Resize(ref rows, rowCount);
+        var overview = new CorpusOverview(profile.Tokens, profile.Types, profile.Tokens == 0 ? 0 : profile.Types / (double)profile.Tokens,
+            profile.Segments == 0 ? null : profile.SegmentTypes / (double)profile.Segments / sttrSegmentSize,
+            profile.Sentences, docs.Count, sttrSegmentSize, profile.Segments, includedTokens, rows.Length);
+        return new(rows, overview, normalizationBase);
+    }
+
+    private DocumentProfile AnalyzeManagedCorpus(IReadOnlyList<TextDocument> docs, TokenizationOptions tokenization,
+        int sttrSegmentSize, CancellationToken cancellationToken)
+    {
         var words = new Dictionary<string, ProfileAccumulator>(StringComparer.Ordinal);
         long total = 0, sentenceCount = 0, segmentCount = 0, segmentTypeSum = 0;
         foreach (var partial in MapDocumentsOrdered(docs, document => AnalyzeDocumentProfile(document, tokenization, sttrSegmentSize, cancellationToken), cancellationToken))
@@ -32,24 +59,7 @@ public sealed partial class TextAnalysisService
                 word.Frequency += counts.Frequency; word.DocumentCount += counts.DocumentCount; word.SentenceRange += counts.SentenceRange;
             }
         }
-        var included = words.Where(p => include(p.Key))
-            .OrderByDescending(p => p.Value.Frequency).ThenBy(p => p.Key, StringComparer.Ordinal).ToArray();
-        var rows = new CorpusFrequencyRow[included.Length];
-        long includedTokens = 0;
-        for (var i = 0; i < included.Length; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var (word, counts) = included[i];
-            includedTokens += counts.Frequency;
-            rows[i] = new(i + 1, word, counts.Frequency,
-                total == 0 ? 0 : counts.Frequency / (double)total * normalizationBase,
-                counts.SentenceRange, sentenceCount == 0 ? 0 : counts.SentenceRange / (double)sentenceCount * normalizationBase,
-                counts.DocumentCount);
-        }
-        var overview = new CorpusOverview(total, words.Count, total == 0 ? 0 : words.Count / (double)total,
-            segmentCount == 0 ? null : segmentTypeSum / (double)segmentCount / sttrSegmentSize,
-            sentenceCount, docs.Count, sttrSegmentSize, segmentCount, includedTokens, rows.Length);
-        return new(rows, overview, normalizationBase);
+        return new(words, total, sentenceCount, segmentCount, segmentTypeSum);
     }
 
     private DocumentProfile AnalyzeDocumentProfile(TextDocument document, TokenizationOptions tokenization,
@@ -155,6 +165,19 @@ public sealed partial class TextAnalysisService
         public int LastSentence = -1;
     }
 
+    private readonly record struct ProfileEntry(string Word, long Frequency, long SentenceRange, int DocumentCount);
+
+    private sealed record ProfileCounts(Func<Func<string, bool>, IEnumerable<ProfileEntry>> OrderedRows,
+        int Types, long Tokens, long Sentences, long Segments, long SegmentTypes);
+
     private sealed record DocumentProfile(Dictionary<string, ProfileAccumulator> Words,
-        long Tokens, long Sentences, long Segments, long SegmentTypes);
+        long Tokens, long Sentences, long Segments, long SegmentTypes)
+    {
+        public ProfileCounts AsCounts() => new(OrderedRows, Words.Count, Tokens, Sentences, Segments, SegmentTypes);
+
+        private IEnumerable<ProfileEntry> OrderedRows(Func<string, bool> include) =>
+            Words.Where(p => include(p.Key)).OrderByDescending(p => p.Value.Frequency)
+                .ThenBy(p => p.Key, StringComparer.Ordinal)
+                .Select(p => new ProfileEntry(p.Key, p.Value.Frequency, p.Value.SentenceRange, p.Value.DocumentCount));
+    }
 }

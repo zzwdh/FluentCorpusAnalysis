@@ -1,6 +1,6 @@
 # 源程序目录清理记录（2026-11-15）
 
-本次清理覆盖 `本地工作区` 工作区，主源程序仍位于 `outputs/WordZ`。删除 73 个可重建或重复的目标，共 24,915 个文件、10,777,372,388 字节（约 **10.04 GiB**）。产品源码和功能没有改动。
+本次清理覆盖 `D:\Desktop\WordCopus WinUI` 工作区，主源程序仍位于 `outputs/WordZ`。删除 73 个可重建或重复的目标，共 24,915 个文件、10,777,372,388 字节（约 **10.04 GiB**）。产品源码和功能没有改动。
 
 ## 清理内容
 
@@ -35,8 +35,8 @@
 
 ## 详细清单
 
-- 清理摘要（本地历史归档）
-- 缓存及打包临时文件删除清单（本地历史归档）
-- 重复验证程序删除清单（本地历史归档）
-- 逐文件校验及保留位置对照（本地历史归档）
-- 保留文件清理前 SHA256（本地历史归档）
+- [清理摘要](../verification/maintenance/cleanup-20261115/summary.json)
+- [缓存及打包临时文件删除清单](../verification/maintenance/cleanup-20261115/deleted-targets.json)
+- [重复验证程序删除清单](../verification/maintenance/cleanup-20261115/deleted-duplicate-targets.json)
+- [逐文件校验及保留位置对照](../verification/maintenance/duplicate-publish-audit-20261115.json)
+- [保留文件清理前 SHA256](../verification/maintenance/cleanup-20261115/protected-files-before.json)

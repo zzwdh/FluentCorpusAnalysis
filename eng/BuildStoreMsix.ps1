@@ -3,9 +3,11 @@ param(
     [switch]$SkipPublish,
     [string]$PublishDirectory,
     [string]$IdentityFile = (Join-Path $PSScriptRoot '../packaging/store-identity.json'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/store')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/store'),
+    [switch]$SkipRestore
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'BuildScratch.ps1')
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 if (-not $outputRoot.StartsWith($taskRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -23,6 +25,7 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
 $publishRoot = $null
+$stageRoot = New-BuildScratch
 if ($SkipPublish) {
     if ([string]::IsNullOrWhiteSpace($PublishDirectory)) {
         throw '-SkipPublish requires -PublishDirectory. Pass the exact verified publication directory.'
@@ -37,16 +40,18 @@ else {
     if (-not [string]::IsNullOrWhiteSpace($PublishDirectory)) { throw '-PublishDirectory requires -SkipPublish.' }
     # A fresh output prevents PreserveNewest from retaining older dependencies
     # when moving from a preview library to a stable release with older timestamps.
-    $publishRoot=Join-Path $taskRoot ('work/store-publish-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
+    $publishRoot=Join-Path $stageRoot 'publish'
     Push-Location $taskRoot
     try {
-        & dotnet publish './src/WordZ.App/WordZ.App.csproj' -c Release -r win-x64 --self-contained true --disable-build-servers -m:1 -p:UseSharedCompilation=false -p:PublishTrimmed=false -p:PublishSingleFile=false -o $publishRoot
+        [string[]]$restoreArgs = @()
+        if ($SkipRestore) { $restoreArgs = @('--no-restore') }
+        & dotnet publish './src/WordZ.App/WordZ.App.csproj' @restoreArgs -c Release -r win-x64 --self-contained true --disable-build-servers -m:1 -p:UseSharedCompilation=false -p:PublishTrimmed=false -p:PublishSingleFile=false -o $publishRoot
         if ($LASTEXITCODE -ne 0) { throw 'App publication failed.' }
     }
     finally { Pop-Location }
     & (Join-Path $PSScriptRoot 'CollectLicenses.ps1') -OutputDirectory $publishRoot
 }
-foreach ($file in @('FluentCorpusAnalysis.exe','FluentCorpusAnalysis.dll','FluentCorpusAnalysis.pri','WordZ.Core.dll','WordZ.Application.dll','coreclr.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','Sentry.dll')) {
+foreach ($file in @('FluentCorpusAnalysis.exe','FluentCorpusAnalysis.dll','FluentCorpusAnalysis.pri','WordZ.Core.dll','WordZ.Application.dll','fluent_corpus_engine.dll','coreclr.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','Sentry.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $publishRoot $file))) { throw "Missing published runtime file: $file" }
 }
 $binaryVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $publishRoot 'FluentCorpusAnalysis.dll')).ProductVersion.Split('+')[0]
@@ -59,7 +64,6 @@ $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
 $sdkDirectory = Get-ChildItem -LiteralPath $sdkRoot -Directory | Where-Object { $_.Name -match '^10\.0\.\d+\.0$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/makeappx.exe')) } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (-not $sdkDirectory) { throw 'A Windows SDK containing MakeAppx is required.' }
 $makeappx = Join-Path $sdkDirectory.FullName 'x64/makeappx.exe'
-$stageRoot = Join-Path $taskRoot ('work/msix-' + $packageVersion + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 $payloadRoot = Join-Path $stageRoot 'payload'
 [IO.Directory]::CreateDirectory($payloadRoot) | Out-Null
 [IO.Directory]::CreateDirectory($outputRoot) | Out-Null
@@ -79,8 +83,9 @@ $packagePath = Join-Path $outputRoot ('FluentCorpusAnalysis_' + $packageVersion 
 $packOutput = & $makeappx pack /d $payloadRoot /p $packagePath /h SHA256 /o 2>&1
 $packExit = $LASTEXITCODE
 [IO.File]::WriteAllLines((Join-Path $stageRoot 'makeappx.log'),[string[]]$packOutput)
-if ($packExit -ne 0) { $packOutput | Select-Object -Last 20 | Write-Output; throw "MakeAppx failed: $packExit" }
+if ($packExit -ne 0) { $packOutput | Select-Object -Last 20 | Write-Output; throw "MakeAppx failed ($packExit). See $stageRoot/makeappx.log" }
 Copy-Item -LiteralPath (Join-Path $payloadRoot 'AppxManifest.xml') -Destination (Join-Path $outputRoot 'AppxManifest.xml') -Force
+Copy-Item -LiteralPath (Join-Path $stageRoot 'makeappx.log') -Destination (Join-Path $outputRoot 'makeappx.log') -Force
 foreach ($listing in Get-ChildItem -LiteralPath (Join-Path $taskRoot 'store') -File) { Copy-Item -LiteralPath $listing.FullName -Destination (Join-Path $outputRoot $listing.Name) -Force }
 $verification = [ordered]@{
     product = 'FluentCorpusAnalysis'; productVersion = $productVersion; packageVersion = $packageVersion
@@ -88,8 +93,9 @@ $verification = [ordered]@{
     architecture = 'x64'; languages = @('zh-CN','en-US'); minWindowsVersion = '10.0.22000.0'
     packagePath = $packagePath; bytes = (Get-Item -LiteralPath $packagePath).Length
     makeAppxSemanticValidation = 'passed'; signing = 'unsigned-store-submission'
-    storeAcceptance = 'not-submitted'; payloadDirectory = $payloadRoot; makeAppxLog = (Join-Path $stageRoot 'makeappx.log')
+    storeAcceptance = 'not-submitted'; payloadDirectory = $null; makeAppxLog = (Join-Path $outputRoot 'makeappx.log')
 }
 [IO.File]::WriteAllText((Join-Path $outputRoot 'package-verification.json'),($verification | ConvertTo-Json -Depth 6))
+Complete-BuildScratch $stageRoot
 Write-Output ('MSIX: ' + $packagePath)
 Write-Output ('Version: ' + $packageVersion + '; architecture: x64; size: ' + [Math]::Round($verification.bytes / 1MB,2) + ' MiB')

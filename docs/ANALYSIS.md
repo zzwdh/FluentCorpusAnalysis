@@ -2,14 +2,22 @@
 
 ## Runtime and source positions
 
-`WordZ.Core.Analysis.TextAnalysisService` runs in process in C#/.NET. No Node or Python process is used.
+`WordZ.Core.Analysis.TextAnalysisService` runs in the desktop process. On Windows x64, the default backend loads ABI 5 of `fluent_corpus_engine.dll`. Rust implements the default token span scanner, offline Chinese segmentation and English lemmatization, frequency and STTR counters, sequence windows of length 1–100 including open slots and clusters, concordance span projection, collocation aggregation and statistical kernels. The managed host supplies Unicode classification, normalization and .NET regex matching, coordinates the SQLite index, and projects research results for WinUI. `AnalysisExecutionOptions.AnalysisBackend` can force either backend for differential verification. The Rust scanner also scans eligible unindexed ASCII surface-frequency requests directly into per-word counts. Plot overlays share document tokens and source coordinates. The bundled SQLite provider passes up to 128 postings at a time to a writer that reuses one prepared insert in the document transaction, with both native and managed writers. The desktop index schema and text-coordinate format are compatible with existing databases.
 `TextDocument.Text` remains immutable. Every `Start` and `Length` is a zero-based UTF-16 offset into that exact source string, suitable for Windows text controls. A word's displayed spelling (`Surface`) and its grouping key (`Normalized`) are separate. KWIC, Plot and Locator use original source positions and text, including when lemmatization changes a word's length.
 
 Documents with the same `Id` are counted once when a selection combines folders or named sets. Different document IDs remain separate even when their text happens to match.
 
+## Large selections and result lifetimes
+
+The desktop opens a consistent SQLite read transaction for selections of at least 8 MiB and copies the selected document versions to a delete-on-close UTF-16 file. Target and reference sets share the same captured versions. Linked KWIC and reader offsets are relative to the captured text. The read transaction ends before analysis starts. An ASCII corpus needs two bytes of snapshot storage per input byte.
+
+Frequency and KWIC accept up to 1 GiB of selected UTF-8 text across documents. The import limit for an individual file is 200 MiB. The other desktop analysis tools accept up to 200 MiB. Frequency counts one document at a time and merges word totals, document and sentence ranges into a temporary SQLite database. Results are ranked on disk using ordinal UTF-16 ordering for tied counts. Sorting and filtering the result retains an array of row numbers. The original file and the largest single document’s analysis data still require disk and memory respectively.
+
+The KWIC result stores source ranges and builds the visible 200-row page on demand. Filtering, exclusions, sorting and CSV/XLSX export use the same snapshot. Eligible groups of whole-word ASCII literals, phrases and context terms share a native query plan. Other query forms retain the established matching and timeout semantics. The token index can reuse term positions for repeated whole-word lookups. Cross-document open-slot sequences and large keyword rankings use batch aggregators.
+
 ## Tokenization
 
-- Han runs use accurate-mode Jieba with its HMM enabled. `Faithlife.JiebaNet.Segmenter` 0.1.1 embeds its dictionary and model resources. It is offline, pure C#, and MIT-licensed. There is no user dictionary editor.
+- Han runs use accurate-mode Jieba with its HMM enabled. `Faithlife.JiebaNet.Segmenter` 0.1.1 embeds its dictionary and model resources. Rust reads a precompiled index of those dictionary entries and BMES probabilities, while the managed backend reads the original resources. Both support the application's custom Chinese words.
 - Other words use Unicode letters/numbers and combining marks. Supplementary-plane letters retain correct UTF-16 spans. Internal straight/curly apostrophes are retained. Whitespace and punctuation are excluded from token counts.
 - Grouping keys use NFC normalization and invariant lowercase unless case-sensitive analysis is selected. Source spelling and offsets retain the original normalization.
 - Sentence breaks are `. ! ? 。 ！ ？ ; ；` and line breaks. This is a deterministic boundary heuristic, not a language-specific sentence model. In particular, periods in abbreviations and decimal numbers also form boundaries.

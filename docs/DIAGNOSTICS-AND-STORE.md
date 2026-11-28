@@ -19,7 +19,7 @@
 
 ## Sentry 范围
 
-客户端通过应用专用 Sentry 项目发送诊断数据。SDK 固定为 Sentry .NET 6.12.0，release 为 `corpusanalysis-winui@0.6.1`，environment 为 `production`。
+固定使用用户最后提供的 DSN，项目 ID **4512360117501952**；此前提供的项目 DSN 已从源代码替换。SDK 固定为 Sentry .NET 6.12.0，release 为 `corpusanalysis-winui@0.6.1`，environment 为 `production`。
 
 应用构造白名单事件，再交给独立 SDK 客户端发送；不把原始 Exception、全局 Scope 或日志交给 SDK 自动处理。自动捕获 WinUI、AppDomain、未观察到的 Task 异常，以及 UI、导入、文件夹监控等处理路径的软件故障。同一个异常实例去重；用户取消、已知输入校验和可预期的外部文件问题不当作软件故障。
 
@@ -40,7 +40,7 @@
 - 223 项核心测试通过。
 - 18 项诊断隐私测试通过：设置默认值与持久化、敏感字符串排除、全局 Scope 隔离、独立开关、排队撤销、发送中取消、事件白名单及错误分类。
 - 实际发布目录运行：5 项新增界面检查、6 项语言与分析状态检查、43 项原有 UI 回归均通过；三个应用进程正常退出。
-- 最新 DSN 的实际发布程序发送验证事件，接收接口返回 HTTP 200；记录为 `verification/diagnostics/sentry/sentry-verification.json`。该事件没有用户语料和查询内容。
+- 最新 DSN 的实际发布程序发送验证事件 `82888e76e216491ab70336c020774503`，接收接口返回 HTTP 200；记录为 `verification/diagnostics/sentry/sentry-verification.json`。该事件没有用户语料和查询内容。
 - 当前 Sentry 连接限定在其他项目，无法读回新项目的事件；HTTP 接收成功与控制台入库核对分别记录，后者尚未完成。
 
 测试报告位于 `verification/diagnostics`。`eng/Build.ps1 -Test` 同时运行核心与诊断测试。开发验证入口只在显式设置环境变量时触发：`CORPUSANALYSIS_DIAGNOSTICS_SMOKE_DIR` 运行新增界面检查，`CORPUSANALYSIS_DIAGNOSTICS_OFFLINE=1` 禁止诊断网络发送，`CORPUSANALYSIS_SENTRY_VERIFY_DIR` 生成一条固定验证错误并记录 HTTP 结果。普通启动不触发验证事件或评分提示。

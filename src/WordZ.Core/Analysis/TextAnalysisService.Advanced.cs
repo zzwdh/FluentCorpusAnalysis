@@ -3,7 +3,7 @@ namespace WordZ.Core.Analysis;
 public sealed partial class TextAnalysisService
 {
     private IReadOnlyList<TextMatch> SearchAdvancedCore(TextDocument document, IReadOnlyList<AnalysisToken> tokens,
-        SearchOptions search, TokenizationOptions tokenization, CancellationToken cancellationToken)
+        SearchOptions search, TokenizationOptions tokenization, CancellationToken cancellationToken, PlotSearchCache? cache)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var plan = search.Advanced ?? throw new ArgumentException(global::WordZ.Core.CoreText.Text("缺少高级查询条件。", "Advanced query conditions are missing."), nameof(search));
@@ -12,11 +12,12 @@ public sealed partial class TextAnalysisService
         var queries = new List<SearchOptions>(plan.Queries.Count + 1);
         if (!string.IsNullOrWhiteSpace(search.Query)) queries.Add(search with { Advanced = null });
         queries.AddRange(plan.Queries);
+        if (TryLiteralUnion(document, tokens, queries, search, tokenization, cancellationToken) is { } combined) return combined;
         foreach (var query in queries)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // The entire union has the parent's explicit cap, rather than one cap per list item.
-            foreach (var hit in SearchCore(document, tokens, query with { MaxMatches = search.MaxMatches, Advanced = null }, tokenization, cancellationToken))
+            foreach (var hit in SearchCore(document, tokens, query with { MaxMatches = search.MaxMatches, Advanced = null }, tokenization, cancellationToken, cache))
             {
                 if (nodes.TryAdd((hit.Start, hit.Length), hit) && nodes.Count > search.MaxMatches)
                     throw new InvalidOperationException(global::WordZ.Core.CoreText.Text("命中超过 {0:N0} 条，请缩小检索范围。", "More than {0:N0} matches. Narrow the search scope.", search.MaxMatches));
@@ -30,9 +31,34 @@ public sealed partial class TextAnalysisService
             cancellationToken.ThrowIfCancellationRequested();
             // Search the whole original document once per context condition, then test source-token
             // windows. A regex may match part of a token, but a context span cannot cross tokens.
-            var matches = SearchCore(document, tokens, condition.Search with { Advanced = null }, tokenization, cancellationToken)
+            var matches = SearchCore(document, tokens, condition.Search with { Advanced = null }, tokenization, cancellationToken, cache)
                 .Where(hit => hit.TokenIndex >= 0 && hit.TokenLength == 1).ToArray();
             contexts.Add((condition, matches));
+        }
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+        {
+            var buffer = NativeTokenBuffer.Encode(tokens, cancellationToken);
+            bool all = plan.Combination == QueryCombination.All;
+            var accepted = new bool[ordered.Length];
+            Array.Fill(accepted, all);
+            foreach (var (condition, hits) in contexts)
+            {
+                var flags = new byte[tokens.Count];
+                foreach (var hit in hits)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var token = tokens[hit.TokenIndex];
+                    if (hit.Start >= token.Start && hit.End <= token.End) flags[hit.TokenIndex] = 1;
+                }
+                var present = LookupContext(buffer.Sentences, ordered, flags, condition.LeftWindow, condition.RightWindow,
+                    tokenization.RespectSentenceBoundaries, cancellationToken);
+                for (int i = 0; i < accepted.Length; i++)
+                {
+                    bool keep = (present[i] != 0) != condition.Exclude;
+                    accepted[i] = all ? accepted[i] && keep : accepted[i] || keep;
+                }
+            }
+            return ordered.Where((_, i) => accepted[i]).ToArray();
         }
         var selected = new List<TextMatch>();
         foreach (var node in ordered)

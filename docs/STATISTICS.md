@@ -1,6 +1,6 @@
 # WordZ 统计口径与核对样本
 
-实现位于 `WordZ.Core.Statistics`，全部使用 C#/.NET；没有 Node 依赖。本文记录当前实现选择，公式资料核对于 2026-10-29。公式参考 AntConc，尚未使用 AntConc 可执行程序做逐值对照验收。
+统计入口位于 `WordZ.Core.Statistics`。Windows x64 默认使用 Rust 实现列联表、研究指标批处理和分布计算，托管实现可用于对照。本文记录当前实现选择，公式资料核对于 2026-10-29。公式参考 AntConc，尚未使用 AntConc 可执行程序做逐值对照验收。
 
 ## 1. 固定资料来源
 

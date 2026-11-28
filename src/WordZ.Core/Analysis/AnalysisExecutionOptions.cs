@@ -1,8 +1,21 @@
 namespace WordZ.Core.Analysis;
 
+/// <summary>Chooses the counting engine for fixed research 2–5-grams without a search node.</summary>
+public enum FixedNGramBackend { Auto, Managed, Rust }
+
+public enum AnalysisBackend { Auto, Managed, Rust }
+
 /// <summary>Controls additional document workers, not the accepted corpus size.</summary>
 public sealed record AnalysisExecutionOptions
 {
+    public AnalysisBackend AnalysisBackend { get; init; }
+    internal FixedNGramBackend EffectiveFixedBackend => AnalysisBackend switch
+    {
+        AnalysisBackend.Managed => FixedNGramBackend.Managed,
+        AnalysisBackend.Rust => FixedNGramBackend.Rust,
+        _ => FixedNGramBackend
+    };
+    public FixedNGramBackend FixedNGramBackend { get; init; } = FixedNGramBackend.Auto;
     public int MaxDegreeOfParallelism { get; init; } = Math.Clamp(Environment.ProcessorCount - 1, 1, 4);
     /// <summary>Conservative estimate of transient parallel token work. An oversized document runs alone.</summary>
     public long MemoryBudgetBytes { get; init; } = 64L * 1024 * 1024;
@@ -22,6 +35,8 @@ public sealed partial class TextAnalysisService
             ArgumentNullException.ThrowIfNull(value);
             if (value.MaxDegreeOfParallelism is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(value.MaxDegreeOfParallelism));
             if (value.MemoryBudgetBytes < 1) throw new ArgumentOutOfRangeException(nameof(value.MemoryBudgetBytes));
+            if (!Enum.IsDefined(value.AnalysisBackend)) throw new ArgumentOutOfRangeException(nameof(value.AnalysisBackend));
+            if (!Enum.IsDefined(value.FixedNGramBackend)) throw new ArgumentOutOfRangeException(nameof(value.FixedNGramBackend));
             Volatile.Write(ref _executionOptions, value);
         }
     }
@@ -31,6 +46,8 @@ public sealed partial class TextAnalysisService
     private IEnumerable<T> MapDocumentsOrdered<T>(IReadOnlyList<TextDocument> documents,
         Func<TextDocument, T> action, CancellationToken cancellationToken)
     {
+        var disk = documents as Storage.FileCorpusSnapshot;
+        int Length(int index) => disk?.GetTextLength(index) ?? documents[index].Text.Length;
         for (var offset = 0; offset < documents.Count;)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -38,10 +55,10 @@ public sealed partial class TextAnalysisService
             var policy = ExecutionOptions;
             var degree = policy.EnergySaver ? 1 : policy.MaxDegreeOfParallelism;
             var count = 1;
-            var estimatedBytes = (long)documents[offset].Text.Length * 32;
+            var estimatedBytes = (long)Length(offset) * 32;
             while (count < degree && offset + count < documents.Count)
             {
-                var nextBytes = (long)documents[offset + count].Text.Length * 32;
+                var nextBytes = (long)Length(offset + count) * 32;
                 if (estimatedBytes + nextBytes > policy.MemoryBudgetBytes) break;
                 estimatedBytes += nextBytes;
                 count++;

@@ -39,7 +39,7 @@ public sealed partial class MainWindow
     private sealed record SavedNotificationAnalysis(string Route, SavedAnalysis Analysis);
     private sealed record SavedWorkspace(string Route, long[] SelectedDocuments, string LibraryScope, string LibraryFilter,
         Dictionary<string, SavedAnalysis> Analyses, SavedReader? Reader, bool WasRunning,
-        Dictionary<string, SavedNotificationAnalysis>? NotificationAnalyses = null);
+        Dictionary<string, SavedNotificationAnalysis>? NotificationAnalyses = null, bool UsesWordContextDefaults = false);
 
     private DispatcherTimer? _workspaceTimer, _workspaceSaveDebounce;
     private bool _workspaceReady, _workspaceRestoring;
@@ -69,8 +69,21 @@ public sealed partial class MainWindow
             foreach (var (route, analysis) in saved.Analyses ?? [])
             {
                 if (!IsAnalysisRoute(route) || analysis is null || !CanRestoreParameters(analysis.Parameters)) continue;
-                _analysisSessions[route] = new AnalysisSession { Parameters = analysis.Parameters, Revision = -1 };
-                _savedAnalysisViews[route] = analysis;
+                var parameters = analysis.Parameters;
+                if (!saved.UsesWordContextDefaults && route == "kwic" &&
+                    parameters.Research is { ContextSize: 55, ContextUnit: ContextUnit.Characters } research)
+                {
+                    parameters = parameters with
+                    {
+                        Research = research with
+                        {
+                            ContextSize = ResearchParameters.Default.ContextSize,
+                            ContextUnit = ResearchParameters.Default.ContextUnit
+                        }
+                    };
+                }
+                _analysisSessions[route] = new AnalysisSession { Parameters = parameters, Revision = -1 };
+                _savedAnalysisViews[route] = analysis with { Parameters = parameters };
             }
             var routeToOpen = IsWorkspaceRoute(saved.Route) ? saved.Route : "library";
             if (_libraryScope is not null && _libraryScope.ItemsSource is IEnumerable<ScopeChoice> choices)
@@ -183,7 +196,7 @@ public sealed partial class MainWindow
             var saved = new SavedWorkspace(IsWorkspaceRoute(_route) ? _route : "library", _selectedDocuments.Order().ToArray(),
                 (_libraryScope?.SelectedItem as ScopeChoice)?.Key ?? "all", _libraryFilter?.Text ?? "", analyses, reader,
                 _analysisCancellation is not null || _libraryOperations.ImportInProgress,
-                _notificationAnalyses.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
+                _notificationAnalyses.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal), UsesWordContextDefaults: true);
             var json = JsonSerializer.Serialize(saved);
             if (json == _lastWorkspaceJson) return;
             // Large reader dictionaries must not prevent the rest of the workspace from
@@ -217,16 +230,11 @@ public sealed partial class MainWindow
         _notificationAnalyses[taskId] = new(route, new(session.Parameters, view is null ? null :
             new SavedResultView(view.Filter, view.SortColumn, view.SortDescending, view.PageIndex)));
         _notificationResults[taskId] = session;
-        // Parameters are small; result snapshots retain at most four tasks and 64 Mi characters.
+        // Notification results follow the same retention budgets as tool sessions.
         while (_notificationAnalyses.Count > 32) _notificationAnalyses.Remove(_notificationAnalyses.Keys.First());
-        long characters = 0;
-        var retainedCount = 0;
+        var budget = new ResultRetentionBudget();
         foreach (var id in _notificationResults.Keys.Reverse().ToArray())
-        {
-            characters += _notificationResults[id].Documents.Sum(d => (long)d.Text.Length);
-            if (characters > 64L * 1024 * 1024 || ++retainedCount > 4 ||
-                _notificationResults[id].Result?.Rows.Count > 100000) _notificationResults.Remove(id);
-        }
+            if (!budget.TryRetain(_notificationResults[id])) _notificationResults.Remove(id);
         SaveWorkspaceSafely();
     }
 

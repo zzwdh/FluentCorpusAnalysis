@@ -2,13 +2,15 @@ namespace WordZ.Core.Analysis;
 
 public sealed partial class TextAnalysisService
 {
+    public const int DefaultKwicContextSize = 10;
+
     public IReadOnlyList<ResearchKwicHit> ResearchKwic(IEnumerable<TextDocument> documents, SearchOptions search,
-        int contextSize = 55, ContextUnit contextUnit = ContextUnit.Characters,
+        int contextSize = DefaultKwicContextSize, ContextUnit contextUnit = ContextUnit.Words,
         TokenizationOptions? options = null, CancellationToken cancellationToken = default)
         => ResearchKwic(documents, new ResearchConcordanceQuery(search), contextSize, contextUnit, options, cancellationToken);
 
     public IReadOnlyList<ResearchKwicHit> ResearchKwic(IEnumerable<TextDocument> documents, ResearchConcordanceQuery query,
-        int contextSize = 55, ContextUnit contextUnit = ContextUnit.Characters,
+        int contextSize = DefaultKwicContextSize, ContextUnit contextUnit = ContextUnit.Words,
         TokenizationOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (contextSize is < 0 or > 100_000) throw new ArgumentOutOfRangeException(nameof(contextSize));
@@ -56,9 +58,9 @@ public sealed partial class TextAnalysisService
                 }
                 else
                 {
-                    leftStart = leftEnd >= contextSize ? tokens[leftEnd - contextSize].Start : 0;
-                    rightEnd = tokens.Count - rightStart >= contextSize
-                        ? tokens[rightStart + contextSize - 1].End : document.Text.Length;
+                    leftStart = leftEnd > 0 ? tokens[Math.Max(0, leftEnd - contextSize)].Start : match.Start;
+                    var rightCount = Math.Min(contextSize, tokens.Count - rightStart);
+                    rightEnd = rightCount > 0 ? tokens[rightStart + rightCount - 1].End : match.End;
                 }
                 var leftWords = new string[Math.Min(32, leftEnd)];
                 var rightWords = new string[Math.Min(32, tokens.Count - rightStart)];
@@ -98,6 +100,11 @@ public sealed partial class TextAnalysisService
         options = PrepareTokenization(options);
         var include = CandidateFilter(options);
         var docs = ResearchDocuments(documents, cancellationToken);
+        if (n is >= 2 and <= 5 && search is null && slots.Length == 0 && RustFixedNGrams.ShouldUse(ExecutionOptions.EffectiveFixedBackend, docs))
+            return ResearchFixedNGrams(docs, n, options, include, cancellationToken);
+        if (docs.Count > 1 && !(n is >= 2 and <= 5 && search is null && slots.Length == 0)
+            && NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            return AggregateResearchSequences(docs, n, search, nodePosition, slots, options, include, cancellationToken);
         var aggregate = new Dictionary<string, ResearchSequenceCounter>(StringComparer.Ordinal);
         long population = 0;
         foreach (var partial in MapDocumentsOrdered(docs,
@@ -130,6 +137,9 @@ public sealed partial class TextAnalysisService
             const int documentIndex = 0;
             var tokens = Tokenize(document, options, cancellationToken);
             var matches = search is null ? null : SearchCore(document, tokens, search, options, cancellationToken);
+            if (!(n is >= 2 and <= 5 && search is null && slots.Length == 0)
+                && NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+                return NativeSequences(tokens, matches, n, nodePosition, slots, options, include, cancellationToken);
             var matchCursor = 0;
             var stopped = 0;
             for (var i = 0; i < Math.Min(n - 1, tokens.Count); i++)
@@ -172,6 +182,8 @@ public sealed partial class TextAnalysisService
         options = PrepareTokenization(options);
         var include = CandidateFilter(options);
         var docs = ResearchDocuments(documents, cancellationToken);
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+            return NativeCollocates(docs, search, leftWindow, rightWindow, options, include, true, cancellationToken);
         var candidates = new Dictionary<string, ResearchCollocateCounter>(StringComparer.Ordinal);
         var corpusFrequency = new Dictionary<string, long>(StringComparer.Ordinal);
         long hitCount = 0, totalTokens = 0, nodeTokenCount = 0, uniqueExposure = 0, rawExposure = 0;
@@ -321,30 +333,49 @@ public sealed partial class TextAnalysisService
             var nodes = string.IsNullOrWhiteSpace(query.Search.Query) && query.Search.Advanced?.Queries.Count is not > 0 ? null
                 : SearchCore(document, tokens, query.Search, options, cancellationToken);
             var include = CandidateFilter(options);
-            var results = new List<TextMatch>();
-            var matchCursor = 0;
-            for (var start = 0; start + pattern.Length <= tokens.Count; start++)
+            if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+                matches = LookupSequence(document, tokens, pattern, slots, nodes, query, options.RespectSentenceBoundaries, include, cancellationToken);
+            else
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var end = start + pattern.Length;
-                if (options.RespectSentenceBoundaries && tokens[start].SentenceIndex != tokens[end - 1].SentenceIndex) continue;
-                var accepted = true;
-                for (var p = 0; p < pattern.Length; p++)
+                var results = new List<TextMatch>();
+                var matchCursor = 0;
+                for (var start = 0; start + pattern.Length <= tokens.Count; start++)
                 {
-                    var word = tokens[start + p].Normalized;
-                    if (!include(word) || (!slots.Contains(p) && pattern[p] != word)) { accepted = false; break; }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var end = start + pattern.Length;
+                    if (options.RespectSentenceBoundaries && tokens[start].SentenceIndex != tokens[end - 1].SentenceIndex) continue;
+                    var accepted = true;
+                    for (var p = 0; p < pattern.Length; p++)
+                    {
+                        var word = tokens[start + p].Normalized;
+                        if (!include(word) || (!slots.Contains(p) && pattern[p] != word)) { accepted = false; break; }
+                    }
+                    if (!accepted || (nodes is not null && !ContainsResearchNode(tokens, start, end, nodes, query.NodePosition, ref matchCursor))) continue;
+                    if (results.Count >= query.Search.MaxMatches)
+                        throw new InvalidOperationException(global::WordZ.Core.CoreText.Text("命中超过 {0:N0} 条，请缩小检索范围。", "More than {0:N0} matches. Narrow the search scope.", query.Search.MaxMatches));
+                    results.Add(new(document.Id, document.Name, tokens[start].Start, tokens[end - 1].End - tokens[start].Start,
+                        start, pattern.Length));
                 }
-                if (!accepted || (nodes is not null && !ContainsResearchNode(tokens, start, end, nodes, query.NodePosition, ref matchCursor))) continue;
-                if (results.Count >= query.Search.MaxMatches)
-                    throw new InvalidOperationException(global::WordZ.Core.CoreText.Text("命中超过 {0:N0} 条，请缩小检索范围。", "More than {0:N0} matches. Narrow the search scope.", query.Search.MaxMatches));
-                results.Add(new(document.Id, document.Name, tokens[start].Start, tokens[end - 1].End - tokens[start].Start,
-                    start, pattern.Length));
+                matches = results;
             }
-            matches = results;
         }
         else matches = SearchCore(document, tokens, query.Search, options, cancellationToken);
         if (query.Collocate is null) return matches;
         var candidate = NormalizeCandidateWord(query.Collocate, options);
+        if (NativeAnalysisEngine.ShouldUse(ExecutionOptions.AnalysisBackend))
+        {
+            var buffer = NativeTokenBuffer.Encode(tokens, cancellationToken);
+            int candidateId = Array.IndexOf(buffer.Words, candidate);
+            if (candidateId < 0) return [];
+            var flags = new byte[tokens.Count];
+            for (int i = 0; i < flags.Length; i++)
+            {
+                if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                flags[i] = buffer.Ids[i] == candidateId ? (byte)1 : (byte)0;
+            }
+            var mask = LookupContext(buffer.Sentences, matches, flags, query.LeftWindow, query.RightWindow, options.RespectSentenceBoundaries, cancellationToken);
+            return matches.Where((_, index) => mask[index] != 0).ToArray();
+        }
         var filtered = new List<TextMatch>();
         foreach (var hit in matches)
         {
@@ -386,6 +417,7 @@ public sealed partial class TextAnalysisService
 
     private static IReadOnlyList<TextDocument> ResearchDocuments(IEnumerable<TextDocument> documents, CancellationToken cancellationToken)
     {
+        if (documents is Storage.FileCorpusSnapshot disk) { cancellationToken.ThrowIfCancellationRequested(); return disk; }
         ArgumentNullException.ThrowIfNull(documents);
         var unique = new List<TextDocument>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -530,6 +562,26 @@ public sealed partial class TextAnalysisService
             {
                 var word = tokens[start + slotPositions[i]].Normalized;
                 _slots[i][word] = _slots[i].GetValueOrDefault(word) + 1;
+            }
+        }
+
+        public void SetDocumentTotals(long frequency, long sentences)
+        {
+            _count.Frequency = frequency;
+            _count.DocumentRange = 1;
+            _count.SentenceRange = sentences;
+        }
+
+        public void AddDocumentVariant(string[] terms, long frequency)
+        {
+            var variant = new SequenceVariantCounter(terms);
+            variant.Count.Frequency = frequency;
+            variant.Count.DocumentRange = 1;
+            _variants!.Add(TokenSequence.Key(terms), variant);
+            for (int i = 0; i < slotPositions.Length; i++)
+            {
+                var word = terms[slotPositions[i]];
+                _slots[i][word] = _slots[i].GetValueOrDefault(word) + frequency;
             }
         }
 

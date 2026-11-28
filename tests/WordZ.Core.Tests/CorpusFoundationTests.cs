@@ -111,6 +111,25 @@ public sealed class CorpusFoundationTests
         reopenedCache.RemoveDocuments(new[] { "1" }); Assert.Equal(0, reopenedCache.GetStatus().Documents);
     }
 
+    [Fact]
+    public void CorpusAnalysisRebuildsIndexesWrittenBeforeTheTitlePeriodFix()
+    {
+        const string legacyDefaultFingerprint = "AC263503004F625A2039ABC30DC7D9784CB4EDFB740353B5A4984CE981823009";
+        using var temp = new Workspace();
+        var document = new TextDocument("1", "source", "Mr.Jin");
+        var oldCache = new SqliteAnalysisTokenCache(temp.File("index.db"));
+        oldCache.Write(document, legacyDefaultFingerprint,
+            [new("Mr", "mr", 0, 2, 0), new("Jin", "jin", 3, 3, 1)]);
+
+        var cache = new SqliteAnalysisTokenCache(oldCache.DatabasePath);
+        var engine = new TextAnalysisService(tokenCache: cache);
+        Assert.Equal(1, engine.AnalyzeCorpus([document]).Overview.SentenceCount);
+        cache.ClearMemoryCache();
+        var rebuilt = cache.TryRead(document, TextAnalysisService.TokenIndexFingerprint());
+        Assert.NotNull(rebuilt);
+        Assert.Equal(new[] { 0, 0 }, rebuilt.Select(token => token.SentenceIndex));
+    }
+
     [Theory]
     [InlineData("red,fox and red,fox", "red,fox")]
     [InlineData("café cafe\u0301 café", "cafe\u0301")]
@@ -176,6 +195,35 @@ public sealed class CorpusFoundationTests
         using var cancellation = new CancellationTokenSource();
         Assert.Throws<OperationCanceledException>(() => cache.Write(document, "replacement", new CancellingTokens(tokens, cancellation), cancellation.Token));
         Assert.Equal(tokens.ToArray(), cache.TryRead(document, "original")!.ToArray()); Assert.Null(cache.TryRead(document, "replacement"));
+    }
+
+    [Theory]
+    [InlineData(AnalysisBackend.Managed)]
+    [InlineData(AnalysisBackend.Auto)]
+    [InlineData(AnalysisBackend.Rust)]
+    public void BatchedPostingsRoundTripAllColumnsAndRollBackLateFailures(AnalysisBackend backend)
+    {
+        if (backend == AnalysisBackend.Rust && (!OperatingSystem.IsWindows() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X64)) return;
+        using var temp = new Workspace();
+        var cache = new SqliteAnalysisTokenCache(temp.File("postings.db"), hotCacheBudgetBytes: 0);
+        var doc = new TextDocument("doc'中", "text", new string('x', 271));
+        var tokens = Enumerable.Range(0, doc.Text.Length).Select(i => new AnalysisToken("x",
+            i % 2 == 0 ? "中\0文😀" : "", i, 1, i / 4)
+        {
+            Headword = i % 2 == 0 ? "本词" : null, Pos = i % 3 == 0 ? "" : "N", AnnotationEnd = i == 1 ? -3 : i % 2 == 0 ? i + 1 : null
+        }).ToArray();
+        cache.Write(doc, "original", tokens, backend, default);
+        Assert.Equal(tokens, cache.TryRead(doc, "original")!.ToArray());
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = cache.DatabasePath, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "CREATE TRIGGER reject_late BEFORE INSERT ON token_postings WHEN NEW.token_index=253 BEGIN SELECT RAISE(ABORT,'late error'); END;";
+            command.ExecuteNonQuery();
+        }
+        Assert.Throws<SqliteException>(() => cache.Write(doc, "replacement", tokens, backend, default));
+        Assert.Null(cache.TryRead(doc, "replacement"));
+        Assert.Equal(tokens, cache.TryRead(doc, "original")!.ToArray());
     }
 
     private sealed class CancellingTokens(IReadOnlyList<AnalysisToken> tokens, CancellationTokenSource cancellation) : IReadOnlyList<AnalysisToken>

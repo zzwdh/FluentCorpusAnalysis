@@ -190,8 +190,7 @@ public sealed partial class MainWindow
         {
             ShowError(ex);
             _notice.Title = L("未能保存设置", "Could not save settings");
-            _notice.Message = L("本次运行继续使用新设置，重新打开应用后可能恢复原值。\n{0}",
-                "The new settings remain active for this session. They may revert when you reopen the app.\n{0}", ex.Message);
+            _notice.Message = L("新设置在本次运行中有效。\n{0}", "The new settings apply for this session.\n{0}", ex.Message);
         }
     }
 
@@ -368,13 +367,13 @@ public sealed partial class MainWindow
             value => _settings with { TelemetryEnabled = value });
         AutomationProperties.SetAutomationId(telemetry, "usage-telemetry");
         privacy.Children.Add(SettingsSection(L("隐私与诊断", "Privacy and diagnostics"),
-            L("设置立即生效并保存在本机。关闭后停止相应数据的采集与发送。", "Changes apply immediately and are saved on this device. Turning an option off stops collecting and sending that data."),
+            L("两类诊断报告可独立设置。设置即时生效并保存在本机。", "Control each type of diagnostic reporting separately. Changes apply immediately and are saved on this device."),
             SettingsRow(L("自动错误上报", "Automatic error reporting"),
-                L("通过 Sentry 自动报告软件故障，包含错误类型和程序调用位置；不上传原始错误消息。", "Automatically report software faults through Sentry, including exception types and code locations. Original error messages are excluded."), errors),
+                L("默认开启。通过 Sentry 发送故障级别、操作类型、错误代码、异常类型和程序调用位置。", "On by default. Sends the fault level, operation type, error code, exception type and code locations through Sentry."), errors),
             SettingsRow(L("使用数据遥测", "Usage telemetry"),
-                L("默认关闭。开启后发送分析功能、完成状态和耗时区间，帮助改进性能。", "Off by default. When enabled, sends the analysis feature, completion status and duration bucket to help improve performance."), telemetry)));
+                L("默认关闭。开启后通过 Sentry 发送分析功能、完成状态和耗时区间。", "Off by default. When enabled, sends the analysis feature, completion status and duration range through Sentry."), telemetry)));
         privacy.Children.Add(SettingsSection(L("发送哪些数据", "What is sent"),
-            L("诊断数据仅包含软件版本、运行环境和上述固定字段。语料正文、查询词、文件名、完整路径及语料库都不会上传；不发送设备标识、会话回放或内存转储。", "Diagnostics include only the app version, runtime environment and fixed fields described above. Corpus text, queries, file names, full paths and the corpus database are excluded. Device identifiers, session replay and memory dumps are not sent.")));
+            L("两类诊断报告均附带应用和 SDK 版本、操作系统和运行时版本、处理器架构。语料、查询词、文件名、文件路径和原始错误消息由本机处理。", "Both report types include the app and SDK versions, operating system and runtime versions, and processor architecture. Corpus content, queries, file names, paths and original error messages are processed on your device.")));
         AddSettingsTab(tabs, L("隐私与诊断", "Privacy and diagnostics"), Symbol.Permissions, privacy);
 
         var data = new StackPanel { Spacing = 22 };
@@ -395,6 +394,31 @@ public sealed partial class MainWindow
         data.Children.Add(SettingsSection(L("版本与更新", "Version and updates"), ProductName + " " + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.1.0"),
             SettingsRow(L("启动时检查更新", "Check for updates on startup"), L("通过 Microsoft Store 检查可用版本。", "Check for available versions through Microsoft Store."), SettingsToggle(L("启动时检查更新", "Check for updates on startup"), _settings.AutoCheckStoreUpdates, value => _settings with { AutoCheckStoreUpdates = value })), updateActions,
             BuildStoreReviewSettingsRow()));
+
+        const string projectUrl = "https://github.com/zzwdh/FluentCorpusAnalysis";
+        var projectHomepage = new HyperlinkButton
+        {
+            Content = L("打开主页", "Open homepage"),
+            NavigateUri = new Uri(projectUrl),
+            MinHeight = 36
+        };
+        AutomationProperties.SetAutomationId(projectHomepage, "project-homepage");
+        AutomationProperties.SetName(projectHomepage, L("打开项目主页", "Open project homepage"));
+        ToolTipService.SetToolTip(projectHomepage, projectUrl);
+        var reportIssue = new HyperlinkButton
+        {
+            Content = L("新建 Issue", "New issue"),
+            NavigateUri = new Uri(projectUrl + "/issues/new"),
+            MinHeight = 36
+        };
+        AutomationProperties.SetAutomationId(reportIssue, "project-report-issue");
+        AutomationProperties.SetName(reportIssue, L("在 GitHub 上提出 Issue", "Open an issue on GitHub"));
+        ToolTipService.SetToolTip(reportIssue, reportIssue.NavigateUri.AbsoluteUri);
+        data.Children.Add(SettingsSection(L("项目与反馈", "Project and feedback"), null,
+            SettingsRow(L("项目主页", "Project homepage"),
+                L("查看 GitHub 上的项目说明、源代码和使用文档。", "View project information, source code and documentation on GitHub."), projectHomepage),
+            SettingsRow(L("提出 Issue", "Report an issue"),
+                L("在 GitHub 上报告问题或提出功能建议。", "Report a problem or suggest a feature on GitHub."), reportIssue)));
         AddSettingsTab(tabs, L("数据与更新", "Data and updates"), Symbol.Save, data);
         tabs.SelectedIndex = Math.Clamp(_settingsTabIndex, 0, tabs.TabItems.Count - 1);
         tabs.SelectionChanged += (_, _) =>

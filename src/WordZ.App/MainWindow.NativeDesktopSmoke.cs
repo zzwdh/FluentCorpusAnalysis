@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
+using WordZ.Core.Analysis;
 
 namespace WordZ.App;
 
@@ -75,6 +76,22 @@ public sealed partial class MainWindow
             await RunAnalysisAsync();
             Require(_allRows.Count == originalCount && _rowFilter.Text == "climate", "Restored query or result view differs after recalculation.");
             checks.Add(new { route = "workspace_persist_reload_recalculate_view", success = true });
+
+            var priorWorkspace = saved!;
+            var priorKwic = priorWorkspace.Analyses["kwic"];
+            foreach (var priorSize in new[] { 55, 7 })
+            {
+                var priorResearch = priorKwic.Parameters.Research with { ContextSize = priorSize, ContextUnit = ContextUnit.Characters };
+                priorWorkspace.Analyses["kwic"] = priorKwic with { Parameters = priorKwic.Parameters with { Research = priorResearch } };
+                await NavigateAsync("library");
+                WorkspaceStateStore.Save(WorkspacePath, priorWorkspace with { UsesWordContextDefaults = false });
+                await RestoreWorkspaceAfterLaunchAsync(verification: true);
+                var expected = priorSize == 55 ? ResearchParameters.Default : priorResearch;
+                var restored = CaptureResearchParameters();
+                Require(restored.ContextSize == expected.ContextSize &&
+                    restored.ContextUnit == expected.ContextUnit, "KWIC context defaults or an explicit character window was restored incorrectly.");
+            }
+            checks.Add(new { route = "workspace_kwic_default_word_context_migration", success = true });
         }
         finally
         {

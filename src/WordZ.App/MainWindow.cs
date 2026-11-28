@@ -181,9 +181,12 @@ public sealed partial class MainWindow : Window
         _notice.Title = ""; _notice.Message = message; _notice.Severity = InfoBarSeverity.Success; _notice.IsOpen = true;
     }
 
+    private static Button CreateCommandButton(string title) =>
+        new() { Content = title, MinHeight = 36, CornerRadius = new CornerRadius(6), Padding = new Thickness(13, 7, 13, 7) };
+
     private Button ActionButton(string title, Func<Task> action, bool accent = false)
     {
-        var button = new Button { Content = title, MinHeight = 36, CornerRadius = new CornerRadius(6), Padding = new Thickness(13, 7, 13, 7) };
+        var button = CreateCommandButton(title);
         if (accent) button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         button.Click += async (_, _) =>
         {
@@ -207,13 +210,14 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(element, row); Grid.SetColumn(element, column); grid.Children.Add(element);
     }
 
-    private StackPanel Labeled(string label, FrameworkElement control)
+    private StackPanel Labeled(string label, FrameworkElement control, FrameworkElement? headingDetail = null)
     {
         var panel = new StackPanel { Spacing = 5 };
         var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         heading.Children.Add(new TextBlock { Text = label, FontSize = 12, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center });
         var term = GlossaryCatalog.Find(label);
         if (term is not null) heading.Children.Add(TermHelpButton(label));
+        if (headingDetail is not null) heading.Children.Add(headingDetail);
         panel.Children.Add(heading);
         panel.Children.Add(control); return panel;
     }

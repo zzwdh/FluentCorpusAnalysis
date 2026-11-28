@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         var actions = Horizontal(reload, save, open);
         AutomationProperties.SetAutomationId(actions, "settings-recovery-actions");
         return SettingsSection(L("恢复设置", "Recover settings"),
-            L("原设置未能读取，错误上报和使用数据发送已暂停。可先在设置文件夹恢复原文件，再重新读取；也可保存当前偏好，原文件会保留副本。",
-                "The original settings could not be read, so error reporting and usage telemetry are paused. Restore the original file in the settings folder and reload, or save your current preferences. A copy of the original file will be kept."), actions);
+            L("设置读取失败，诊断发送已暂停。恢复设置文件后选择“重新读取设置”，或选择“保存当前设置”并备份原文件。",
+                "Could not read settings. Diagnostic reporting is paused. Restore the settings file and select Reload settings, or select Save current settings to back up the original file."), actions);
     }
 }

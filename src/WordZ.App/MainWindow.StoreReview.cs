@@ -48,11 +48,11 @@ public sealed partial class MainWindow
     private static string? StoreReviewUnavailableMessage()
     {
         if (!HasPackageIdentity)
-            return L("当前为便携版；仅从 Microsoft Store 安装的版本支持应用内评分。",
-                "This is the portable edition. In-app ratings are available only in the Microsoft Store installation.");
+            return L("在 Microsoft Store 安装的版本中发起应用内评分。",
+                "Open the version installed from Microsoft Store to rate it in the app.");
         if (StoreReviewIsElevated())
-            return L("Microsoft Store 评分不支持管理员权限运行；请使用普通权限打开应用。",
-                "Microsoft Store ratings are unavailable when running as administrator. Open the app with standard user privileges.");
+            return L("使用普通权限打开应用可发起 Microsoft Store 评分。",
+                "Open the app with standard user privileges to rate it in Microsoft Store.");
         return null;
     }
 

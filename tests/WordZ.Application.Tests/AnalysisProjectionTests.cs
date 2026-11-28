@@ -39,6 +39,33 @@ public sealed class AnalysisProjectionTests
         }
     }
 
+    [Theory]
+    [InlineData("frequency")]
+    [InlineData("ngram")]
+    [InlineData("cluster")]
+    [InlineData("collocate")]
+    public void DocumentRangeIsHiddenOnlyForASingleAnalyzedDocument(string route)
+    {
+        var calculator = new AnalysisCalculator(new TextAnalysisService());
+        var single = calculator.Calculate(new(route, Documents, [], new("red"), new(), 2, 2, 2));
+        var multiple = calculator.Calculate(new(route, [.. Documents, .. References], [], new("red"), new(), 2, 2, 2));
+
+        Assert.Equal("Range (documents)", Assert.Single(single.Columns, column => column.HiddenByDefault).Name);
+        Assert.DoesNotContain(multiple.Columns, column => column.HiddenByDefault);
+        Assert.Equal(single.Columns.Select(column => column.Name), multiple.Columns.Select(column => column.Name));
+    }
+
+    [Fact]
+    public void ComparisonUsesSeparateDocumentCountsForRangeVisibility()
+    {
+        var calculator = new AnalysisCalculator(new TextAnalysisService());
+        var reference = new ResearchFrequencyList([new("red", 2, 1)], 2, 1, ResearchItemSource.Word, "Tokens");
+        var result = calculator.Calculate(new("compare", [.. Documents, .. References], [], new(""), new(), 2, 2, 2,
+            referenceList: reference));
+
+        Assert.Equal("B Range (documents)", Assert.Single(result.Columns, column => column.HiddenByDefault).Name);
+    }
+
     [Fact]
     public void FrequencyFilteringPreservesWholeCorpusDenominatorsAndSourceLinks()
     {
@@ -55,6 +82,19 @@ public sealed class AnalysisProjectionTests
     }
 
     [Fact]
+    public void NGramLengthCountsWholeWords()
+    {
+        var calculator = new AnalysisCalculator(new TextAnalysisService());
+        TextDocument[] documents = [new("sample", "Sample", "Red fox runs.")];
+
+        var oneWord = calculator.Calculate(new("ngram", documents, [], new(""), new(), 1, 5, 5));
+        var twoWords = calculator.Calculate(new("ngram", documents, [], new(""), new(), 2, 5, 5));
+
+        Assert.Equal(new[] { "fox", "red", "runs" }, oneWord.Rows.Select(row => Assert.IsType<string>(row.Values[0])));
+        Assert.Equal(new[] { "fox runs", "red fox" }, twoWords.Rows.Select(row => Assert.IsType<string>(row.Values[0])));
+    }
+
+    [Fact]
     public void OpenSlotsRetainVariantsAndOriginalLookupSequences()
     {
         var parameters = ResearchParameters.Default with { OpenSlots = "2" };
@@ -63,6 +103,7 @@ public sealed class AnalysisProjectionTests
         var row = Assert.Single(result.Rows, row => (string)row.Values[0]! == "red * fox");
         Assert.Equal(2L, row.Values[1]);
         Assert.Equal(2, row.Detail!.Rows.Count);
+        Assert.Equal("Range (documents)", Assert.Single(row.Detail.Columns, column => column.HiddenByDefault).Name);
         Assert.Equal(new[] { "red", "*", "fox" }, row.Lookup!.SequenceTokens);
         Assert.Contains(row.Detail.Rows, variant => variant.Lookup!.SequenceTokens!.SequenceEqual(new[] { "red", "bright", "fox" }));
     }

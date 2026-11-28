@@ -14,6 +14,7 @@ public sealed partial class CorpusRepository
     private const int SchemaVersion = 2;
     private const int ApplicationId = 0x575A3031;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _importFingerprintSchemaReady;
 
     public string DatabasePath { get; }
 
@@ -70,8 +71,10 @@ public sealed partial class CorpusRepository
             CREATE INDEX IF NOT EXISTS memberships_document ON set_documents(document_id);
             """, transaction);
         CreateResearchSchema(connection, transaction);
+        CreateImportFingerprintSchema(connection, transaction);
         Execute(connection, $"PRAGMA application_id={ApplicationId}; PRAGMA user_version={SchemaVersion};", transaction);
         transaction.Commit();
+        _importFingerprintSchemaReady = true;
         return true;
     }, cancellationToken);
 
@@ -346,6 +349,7 @@ public sealed partial class CorpusRepository
                 ValidateDatabase(connection);
                 using var migration = connection.BeginTransaction();
                 CreateResearchSchema(connection, migration);
+                CreateImportFingerprintSchema(connection, migration);
                 Execute(connection, $"PRAGMA user_version={SchemaVersion};", migration);
                 migration.Commit();
             }
@@ -430,9 +434,9 @@ public sealed partial class CorpusRepository
         var version = Convert.ToInt32(Scalar(connection, "PRAGMA user_version;"), CultureInfo.InvariantCulture);
         if (Convert.ToInt32(Scalar(connection, "PRAGMA application_id;"), CultureInfo.InvariantCulture) != ApplicationId ||
             version is < 1 or > SchemaVersion)
-            throw new InvalidDataException(global::WordZ.Core.CoreText.Text("备份不是当前版本支持的 FluentCorpusAnalysis 语料库，原数据未被替换。", "This backup is not a FluentCorpusAnalysis corpus library supported by the current version. The original data was not replaced."));
+            throw new InvalidDataException(global::WordZ.Core.CoreText.Text("备份格式无效。请选择与当前版本兼容的 FluentCorpusAnalysis 语料库备份。", "Invalid backup format. Select a FluentCorpusAnalysis corpus library backup compatible with this version."));
         if (!string.Equals(Convert.ToString(Scalar(connection, "PRAGMA quick_check;"), CultureInfo.InvariantCulture), "ok", StringComparison.Ordinal))
-            throw new InvalidDataException(global::WordZ.Core.CoreText.Text("备份完整性检查未通过，原数据未被替换。", "The backup failed its integrity check. The original data was not replaced."));
+            throw new InvalidDataException(global::WordZ.Core.CoreText.Text("备份完整性检查失败。", "The backup failed its integrity check."));
         using (var schema = connection.CreateCommand())
         {
             schema.CommandText = """
@@ -452,7 +456,7 @@ public sealed partial class CorpusRepository
         using var foreignKeys = connection.CreateCommand();
         foreignKeys.CommandText = "PRAGMA foreign_key_check;";
         using var reader = foreignKeys.ExecuteReader();
-        if (reader.Read()) throw new InvalidDataException(global::WordZ.Core.CoreText.Text("备份存在失效关联，原数据未被替换。", "The backup contains invalid relationships. The original data was not replaced."));
+        if (reader.Read()) throw new InvalidDataException(global::WordZ.Core.CoreText.Text("备份的关联数据检查失败。", "The backup contains invalid relationships."));
     }
 
     private string FullDistinctPath(string path)

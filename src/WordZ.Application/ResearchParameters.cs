@@ -8,7 +8,7 @@ public sealed record ResearchParameters(int MinFrequency, int MinRange, bool Sen
     string OpenSlots, KeywordDirection Direction, LikelihoodMeasure Likelihood, EffectMeasure Effect,
     double EffectThreshold, double PThreshold, bool Bonferroni, string PlotQueries)
 {
-    public static ResearchParameters Default { get; } = new(1, 1, false, 55, ContextUnit.Characters,
+    public static ResearchParameters Default { get; } = new(1, 1, false, TextAnalysisService.DefaultKwicContextSize, ContextUnit.Words,
         ResearchItemSource.Word, ClusterNodePosition.Anywhere, "", KeywordDirection.Both,
         LikelihoodMeasure.LogLikelihood4, EffectMeasure.LogRatio, 0, 1, false, "");
 }

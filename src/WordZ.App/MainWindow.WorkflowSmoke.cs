@@ -30,7 +30,9 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("词表联动没有列出所有 KWIC 命中。");
             if ((_targetScope.SelectedItem as ScopeChoice)?.Key != LinkedKwicScope || _linkedKwicDocuments?.Count != 3)
                 throw new InvalidOperationException("联动语料范围没有保留。");
-            _contextSize.Value = 1; _contextUnit.SelectedItem = ContextUnit.Words;
+            if (_contextUnit.SelectedItem is not ContextUnit.Words)
+                throw new InvalidOperationException("KWIC 的默认语境单位应为词。");
+            _contextSize.Value = 1;
             await RunAnalysisAsync();
             if (_allRows.Count != 5 || _lastAnalysisDocuments.Count != 3 || _allRows.Any(row => row.Lookup?.SequenceTokens?.SingleOrDefault() != "node"))
                 throw new InvalidOperationException("语境长度重检丢失了联动条件或来源。");

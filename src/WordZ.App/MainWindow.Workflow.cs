@@ -113,7 +113,7 @@ public sealed partial class MainWindow
         var generation = operation.Generation;
         var token = operation.Token;
         var contextSize = ReadInteger(_contextSize, "Context Size", 0, 10000);
-        var contextUnit = (ContextUnit)Math.Max(0, _contextUnit.SelectedIndex);
+        var contextUnit = (ContextUnit)_contextUnit.SelectedItem;
         _run.IsEnabled = false; _cancel.IsEnabled = true; _cancel.Visibility = Visibility.Visible; _busy.IsActive = true;
         SetAnalysisInputsEnabled(false); SetDesktopBusy(true);
         _status.Text = L("正在汇集全部语境…", "Gathering all contexts…");
@@ -125,12 +125,12 @@ public sealed partial class MainWindow
             var hits = await Task.Run(() =>
             {
                 using var workload = EnterBackgroundWorkScope();
-                return _engine.ResearchKwic(documents, lookup, contextSize, contextUnit, options, token);
+                return _engine.OpenConcordance(documents, lookup, contextSize, contextUnit, options, token);
             }, token);
             token.ThrowIfCancellationRequested();
             if (_generation != generation || _route != "kwic" || revision != _catalogRevision) return;
             _lastAnalysisDocuments = documents; _lastTokenization = options;
-            var rows = BuildKwicResultRows(hits, lookup);
+            var rows = new ConcordanceRows(hits, lookup);
             _lastCompletedCalculation = new(KwicColumns, rows);
             _lastCompletedParameters = CaptureAnalysisParameters();
             _analysisResultsRevision = revision;
@@ -173,29 +173,35 @@ public sealed partial class MainWindow
         ContentDialog dialog = null!;
         ResultRow? requestedRow = null;
         void OpenDetailRow(ResultRow row) { requestedRow = row; dialog.Hide(); }
+        var visibleColumns = Enumerable.Range(0, detail.Columns.Count)
+            .Where(index => _showSingleDocumentRange || !detail.Columns[index].HiddenByDefault).ToArray();
+        var widths = MeasureNonKwicResultColumnWidths(detail.Columns, detail.Rows, ResultCellPadding);
         var panel = new Grid { RowSpacing = 12, MaxHeight = 610, MinWidth = 460 };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         var copy = ActionButton(L("复制表格", "Copy Table"), () =>
         {
             var data = new DataPackage();
-            data.SetText(string.Join('\t', detail.Columns.Select(column => column.Name)) + "\n" +
-                string.Join('\n', detail.Rows.Select(row => string.Join('\t', row.Values.Select((value, index) =>
-                    Convert.ToString(ExportCellValue(value, detail.Columns[index]), CultureInfo.InvariantCulture))))));
+            data.SetText(string.Join('\t', visibleColumns.Select(index => detail.Columns[index].Name)) + "\n" +
+                string.Join('\n', detail.Rows.Select(row => string.Join('\t', visibleColumns.Select(index =>
+                    Convert.ToString(ExportCellValue(row.Values[index], detail.Columns[index]), CultureInfo.InvariantCulture))))));
             Clipboard.SetContent(data); return Task.CompletedTask;
         });
         Put(panel, Horizontal(new TextBlock { Text = L("{0:N0} 条", "{0:N0} rows", detail.Rows.Count), VerticalAlignment = VerticalAlignment.Center, Opacity = .7 }, copy,
-            ActionButton("CSV", () => SaveTabularAsync(false, "FluentCorpusAnalysis-variants", detail.Columns, detail.Rows)),
-            ActionButton("Excel", () => SaveTabularAsync(true, "FluentCorpusAnalysis-variants", detail.Columns, detail.Rows))), 0);
+            ActionButton("CSV", () => SaveTabularAsync(false, "FluentCorpusAnalysis-variants", detail.Columns, detail.Rows, visibleColumns)),
+            ActionButton("Excel", () => SaveTabularAsync(true, "FluentCorpusAnalysis-variants", detail.Columns, detail.Rows, visibleColumns))), 0);
         var table = new StackPanel();
         StackPanel MakeDetailRow(IReadOnlyList<object?> values, bool header)
         {
             var cells = new StackPanel { Orientation = Orientation.Horizontal };
-            for (var i = 0; i < detail.Columns.Count; i++)
+            foreach (var index in visibleColumns)
             {
-                var text = new TextBlock { Text = header ? detail.Columns[i].Name : FormatCell(values[i], detail.Columns[i].Format),
-                    Width = detail.Columns[i].Width, Padding = new Thickness(10, 8, 10, 8), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
-                    FontWeight = header ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal };
+                var column = detail.Columns[index];
+                var text = new TextBlock { Text = header ? column.Name : FormatCell(values[index], column.Format),
+                    Width = widths[index], Padding = new Thickness(ResultCellPadding, 8, ResultCellPadding, 8),
+                    TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                    FontSize = header ? Math.Max(12, ReadingTextSize - 1) : ReadingTextSize,
+                    FontWeight = header ? Microsoft.UI.Text.FontWeights.SemiBold : ResultCellFontWeight(column.Name) };
                 if (!header) UiText.Protect(text);
                 cells.Children.Add(text);
             }

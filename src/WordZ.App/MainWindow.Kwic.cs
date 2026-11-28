@@ -16,6 +16,7 @@ public sealed partial class MainWindow
 
     private readonly HashSet<string> _kwicExcluded = new(StringComparer.Ordinal);
     private HashSet<string>? _kwicRetained, _kwicSample;
+    private static readonly int[] AllKwicColumns = [0, 1, 2, 3, 4];
     private string[] _kwicSortKeys = ["none", "none", "none"];
     private bool _kwicSortDescending;
     private string? _kwicPatternFilter;
@@ -125,6 +126,33 @@ public sealed partial class MainWindow
         _pageIndex = 0; RefreshResultTable(); return Task.CompletedTask;
     }
 
+    private ConcordanceRows FilterKwic(ConcordanceRows source, string? filter, IReadOnlyList<int> columns, bool includePattern, bool includeSample, bool sort)
+    {
+        bool keyFilter = _kwicExcluded.Count != 0 || _kwicRetained is not null || (includeSample && _kwicSample is not null);
+        bool patternFilter = includePattern && _kwicPatternFilter is not null;
+        return source.View(filter, columns, sort ? _sortColumn : -1, _sortDescending,
+            sort ? _kwicSortKeys : [], _kwicSortDescending, keyFilter || patternFilter ? Accept : null);
+        bool Accept(ConcordanceOccurrence h)
+        {
+            if (keyFilter)
+            {
+                var key = $"{h.DocumentId}:{h.Start}:{h.Length}";
+                if (_kwicExcluded.Contains(key) || (_kwicRetained is not null && !_kwicRetained.Contains(key)) ||
+                    (includeSample && _kwicSample is not null && !_kwicSample.Contains(key))) return false;
+            }
+            return !patternFilter || CompactPattern(h, _kwicPatternWidth, _lastTokenization.CaseSensitive) == _kwicPatternFilter;
+        }
+    }
+
+    private static string CompactPattern(ConcordanceOccurrence h, int width, bool caseSensitive)
+    {
+        string Word(int pos) => h.Word(pos) is { Length: > 0 } w ? w : "∅";
+        var hit = h.Text(2).ToString();
+        return string.Join(' ', Enumerable.Range(1, width).Reverse().Select(i => Word(-i)))
+            + " ⟦" + (caseSensitive ? hit : hit.ToLowerInvariant()) + "⟧ "
+            + string.Join(' ', Enumerable.Range(1, width).Select(Word));
+    }
+
     private IEnumerable<ResultRow> ApplyKwicRowPolicy(IEnumerable<ResultRow> rows, bool includePattern = true, bool includeSample = true)
     {
         rows = rows.Where(row => !_kwicExcluded.Contains(KwicRowKey(row)) &&
@@ -174,10 +202,16 @@ public sealed partial class MainWindow
         var count = ReadInteger(_kwicSampleSize, "Sample Size", 1, 1_000_000);
         var seed = ReadInteger(_kwicSampleSeed, "Random Seed", 0, int.MaxValue);
         var filter = _rowFilter.Text;
-        var rows = ApplyKwicRowPolicy(_allRows, includeSample: false).Where(row => string.IsNullOrWhiteSpace(filter) ||
-            row.Values.Any(value => Convert.ToString(value, CultureInfo.CurrentCulture)?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true)).ToArray();
+        IEnumerable<string> keys;
+        if (_allRows is ConcordanceRows compact)
+        {
+            var view = FilterKwic(compact, filter, AllKwicColumns, true, false, false);
+            keys = Enumerable.Range(0, view.Count).Select(i => { var h = view.At(i); return $"{h.DocumentId}:{h.Start}:{h.Length}"; });
+        }
+        else keys = ApplyKwicRowPolicy(_allRows, includeSample: false).Where(row => string.IsNullOrWhiteSpace(filter) ||
+            row.Values.Any(value => Convert.ToString(value, CultureInfo.CurrentCulture)?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true)).Select(KwicRowKey).ToArray();
         var generation = _generation;
-        var sample = await Task.Run(() => rows.Select(row => KwicRowKey(row)).Distinct(StringComparer.Ordinal)
+        var sample = await Task.Run(() => keys.Distinct(StringComparer.Ordinal)
             .Select(key => (Key: key, Hash: Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(seed.ToString(CultureInfo.InvariantCulture) + "\n" + key)))))
             .OrderBy(item => item.Hash, StringComparer.Ordinal).ThenBy(item => item.Key, StringComparer.Ordinal)
             .Take(count).Select(item => item.Key).ToHashSet(StringComparer.Ordinal));
@@ -191,8 +225,10 @@ public sealed partial class MainWindow
         var width = ReadInteger(_kwicPatternSize!, "Pattern Width", 1, 4);
         _kwicPatternWidth = width;
         var filter = _rowFilter.Text;
-        var source = ApplyKwicRowPolicy(_allRows, false)
-            .Where(row => string.IsNullOrWhiteSpace(filter) || row.Values.Any(value => Convert.ToString(value, CultureInfo.CurrentCulture)?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true)).ToArray();
+        IReadOnlyList<ResultRow> source = _allRows is ConcordanceRows compact
+            ? FilterKwic(compact, filter, AllKwicColumns, false, true, false)
+            : ApplyKwicRowPolicy(_allRows, false).Where(row => string.IsNullOrWhiteSpace(filter) ||
+                row.Values.Any(value => Convert.ToString(value, CultureInfo.CurrentCulture)?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true)).ToArray();
         var generation = _generation;
         var groups = await Task.Run(() => BuildKwicPatternRows(source, width));
         if (generation != _generation || _route != "kwic") return;
@@ -201,7 +237,7 @@ public sealed partial class MainWindow
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Put(content, Horizontal(new TextBlock { Text = L("{0:N0} 个 Pattern · {1:N0} 行", "{0:N0} Patterns · {1:N0} rows", groups.Length, source.Length), VerticalAlignment = VerticalAlignment.Center },
+        Put(content, Horizontal(new TextBlock { Text = L("{0:N0} 个 Pattern · {1:N0} 行", "{0:N0} Patterns · {1:N0} rows", groups.Length, source.Count), VerticalAlignment = VerticalAlignment.Center },
             ActionButton("CSV", () => SaveTabularAsync(false, "FluentCorpusAnalysis-KPF", columns, groups)), ActionButton("Excel", () => SaveTabularAsync(true, "FluentCorpusAnalysis-KPF", columns, groups))), 0);
         var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 340 };
         foreach (var group in groups)
@@ -222,9 +258,14 @@ public sealed partial class MainWindow
     }
 
     private ResultRow[] BuildKwicPatternRows(IReadOnlyList<ResultRow> source, int width)
-        => source.GroupBy(row => KwicPattern(row, width), StringComparer.Ordinal)
-            .Select(group => new ResultRow([group.Key, group.Count(), group.Select(row => row.DocumentId).Distinct().Count(), source.Count == 0 ? 0d : (double)group.Count() / source.Count]))
+    {
+        IEnumerable<(string Pattern, string? Id)> pairs = source is ConcordanceRows compact
+            ? Enumerable.Range(0, compact.Count).Select(i => { var h = compact.At(i); return (CompactPattern(h, width, _lastTokenization.CaseSensitive), (string?)h.DocumentId); })
+            : source.Select(r => (KwicPattern(r, width), r.DocumentId));
+        return pairs.GroupBy(row => row.Pattern, StringComparer.Ordinal)
+            .Select(group => new ResultRow([group.Key, group.Count(), group.Select(row => row.Id).Distinct().Count(), source.Count == 0 ? 0d : (double)group.Count() / source.Count]))
             .OrderByDescending(row => (int)row.Values[1]!).ThenBy(row => (string)row.Values[0]!, StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
 
     private void UpdateKwicSelectionActions()
     {

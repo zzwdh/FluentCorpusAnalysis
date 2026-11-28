@@ -26,7 +26,7 @@ function Read-VerifiedUiReport {
         }
     }
     $missingRoutes = @(@('frequency', 'kwic', 'plot', 'ngram', 'cluster', 'collocate', 'compare', 'keyword',
-        'audit_result_view_paging_filter_and_export_snapshot', 'audit_kwic_policy_view_invalidation',
+        'disk_corpus_frequency_page_and_kwic_reader', 'audit_result_view_paging_filter_and_export_snapshot', 'audit_kwic_policy_view_invalidation',
         'audit_sequence_boundaries_kwic_reader_workspace', 'audit_literal_star_and_open_slot_linkage',
         'audit_reader_restore_legacy_and_invalid_rule_fallback', 'audit_reader_restore_regex_timeout_fallback',
         'audit_reader_oversized_rules_preserve_source_workspace',

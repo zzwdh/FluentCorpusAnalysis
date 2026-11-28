@@ -21,7 +21,7 @@ internal static class DesktopNotificationRegistration
             {
                 if (!AppNotificationManager.IsSupported())
                 {
-                    Error = L("当前运行方式不支持 Windows 通知，请使用普通权限运行。", "Windows notifications are unavailable in this mode. Run with standard user privileges.");
+                    Error = L("请使用普通权限运行应用并重试 Windows 通知。", "Run the app with standard user privileges and retry Windows notifications.");
                     return false;
                 }
                 manager = AppNotificationManager.Default;

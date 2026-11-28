@@ -8,6 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'VerificationRules.ps1')
+. (Join-Path $PSScriptRoot 'BuildScratch.ps1')
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 if (-not $outputRoot.StartsWith($projectRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -18,7 +19,7 @@ $runRoot = Join-Path $outputRoot $runId
 $publishRoot = Join-Path $runRoot 'publish'
 $testRoot = Join-Path $runRoot 'tests'
 $smokeRoot = Join-Path $runRoot 'ui'
-$temporaryRoot = Join-Path $runRoot 'temp'
+$temporaryRoot = New-BuildScratch
 foreach ($directory in @($runRoot, $testRoot, $smokeRoot, $temporaryRoot)) {
     [IO.Directory]::CreateDirectory($directory) | Out-Null
 }
@@ -77,15 +78,20 @@ try {
 
     # Record all build inputs, including version/toolchain files omitted by older delivery manifests.
     $sourcePaths = @(
-        foreach ($folder in @('src', 'tests', 'eng', 'packaging', 'tools')) {
+        foreach ($folder in @('src', 'tests', 'eng', 'packaging', 'tools', 'native')) {
             Get-ChildItem -LiteralPath (Join-Path $projectRoot $folder) -File -Recurse |
-                Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } | ForEach-Object FullName
+                Where-Object { $_.FullName -notmatch '[\\/](bin|obj|target)[\\/]' } | ForEach-Object FullName
         }
         foreach ($name in @('Directory.Build.props', 'global.json', 'WordZ.slnx', 'THIRD-PARTY-NOTICES.txt')) {
             Join-Path $projectRoot $name
         }
     ) | Sort-Object -Unique
     $summary.sourceFiles = @($sourcePaths | ForEach-Object { Get-VerificationFile -Path $_ -RelativeTo $projectRoot })
+
+    $nativeTestLog = Join-Path $runRoot 'rust-tests.log'
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'BuildRustEngine.ps1') -Test 2>&1 | Tee-Object -FilePath $nativeTestLog | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Rust build or unit tests failed. See $nativeTestLog" }
+    $summary.nativeTests = Get-VerificationFile -Path $nativeTestLog -RelativeTo $runRoot
 
     $suites = @(
         @{ name = 'core'; project = 'tests/WordZ.Core.Tests/WordZ.Core.Tests.csproj' },
@@ -122,7 +128,7 @@ try {
     ) -LogName 'publish.log'
     & (Join-Path $PSScriptRoot 'CollectLicenses.ps1') -OutputDirectory $publishRoot
     $executable = Join-Path $publishRoot 'FluentCorpusAnalysis.exe'
-    foreach ($file in @('FluentCorpusAnalysis.exe', 'FluentCorpusAnalysis.dll', 'FluentCorpusAnalysis.pri', 'WordZ.Core.dll', 'WordZ.Application.dll')) {
+    foreach ($file in @('FluentCorpusAnalysis.exe', 'FluentCorpusAnalysis.dll', 'FluentCorpusAnalysis.pri', 'WordZ.Core.dll', 'WordZ.Application.dll', 'fluent_corpus_engine.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $publishRoot $file))) { throw "Missing publication file: $file" }
     }
     $publishedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $publishRoot 'FluentCorpusAnalysis.dll')).ProductVersion.Split('+')[0]
@@ -223,6 +229,7 @@ try {
 }
 catch {
     $summary.error = $_.Exception.ToString()
+    $summary['failedBuildScratch'] = $temporaryRoot
     throw
 }
 finally {
@@ -241,4 +248,5 @@ finally {
         Pop-Location
     }
 }
+Complete-BuildScratch $temporaryRoot
 [pscustomobject]@{ Success = $summary.success; RunId = $runId; SummaryPath = $summaryPath; PublishDirectory = $publishRoot; PromotedPath = $summary.promotedPath }

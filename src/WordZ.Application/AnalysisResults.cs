@@ -1,9 +1,15 @@
+using System.Collections.Immutable;
 using WordZ.Core.Analysis;
 
 namespace WordZ.Workflows;
 
+public interface IFrequencyResultRows : IImmutableResultRows
+{
+    IReadOnlyList<ResultRow> CreateView(string filter, IReadOnlyList<int> columns, int sortColumn, bool descending, System.Globalization.CultureInfo culture);
+}
+
 // Presentation metadata is toolkit independent; the window owns its actual controls and layout state.
-public sealed record ResultColumn(string Name, double Width, string? Format = null, string? ToolTip = null);
+public sealed record ResultColumn(string Name, double Width, string? Format = null, string? ToolTip = null, bool HiddenByDefault = false);
 
 public sealed record ResultRow
 {
@@ -49,7 +55,7 @@ public sealed class CalculationResult(IReadOnlyList<ResultColumn> Columns, IRead
     IReadOnlyList<PlotDocument>? Plots = null, CorpusOverview? Overview = null, string? Summary = null)
 {
     public IReadOnlyList<ResultColumn> Columns { get; } = Array.AsReadOnly(Columns.ToArray());
-    public IReadOnlyList<ResultRow> Rows { get; } = Array.AsReadOnly(Rows.ToArray());
+    public IReadOnlyList<ResultRow> Rows { get; } = Rows is IImmutableResultRows ? Rows : Array.AsReadOnly(Rows.ToArray());
     public IReadOnlyList<PlotDocument>? Plots { get; } = Plots is null ? null : Array.AsReadOnly(Plots.ToArray());
     public CorpusOverview? Overview { get; } = Overview;
     public string? Summary { get; } = Summary;
@@ -70,6 +76,6 @@ public sealed class PlotDocument(TextDocument Document, IReadOnlyList<TextMatch>
     public IReadOnlyList<TextMatch> Matches { get; } = Array.AsReadOnly(Matches.ToArray());
     public IReadOnlyList<PlotLayer>? Layers { get; } = Layers is null ? null : Array.AsReadOnly(Layers.ToArray());
     public int TokenCount { get; } = TokenCount;
-    public IReadOnlyList<int>? TokenStarts { get; } = TokenStarts is null ? null : Array.AsReadOnly(TokenStarts.ToArray());
-    public IReadOnlyList<int>? TokenEnds { get; } = TokenEnds is null ? null : Array.AsReadOnly(TokenEnds.ToArray());
+    public IReadOnlyList<int>? TokenStarts { get; } = TokenStarts?.ToImmutableArray();
+    public IReadOnlyList<int>? TokenEnds { get; } = TokenEnds?.ToImmutableArray();
 }

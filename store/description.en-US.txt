@@ -15,4 +15,4 @@ Features
 • Bilingual help: open the offline glossary or use the ? beside a term to read explanations, formulas and examples.
 
 Privacy and diagnostics
-Corpus analysis does not require uploading your texts. Automatic error reporting is on by default; usage telemetry is off by default. You can turn each option off independently in Settings. Diagnostic data excludes corpus text, queries, file names and full paths.
+Corpus text, queries, file names and paths are processed on your device. Sentry receives the app version, runtime environment and the diagnostic data you enable. Automatic error reporting is on by default. Usage telemetry is off by default. You can control each option separately in Settings.

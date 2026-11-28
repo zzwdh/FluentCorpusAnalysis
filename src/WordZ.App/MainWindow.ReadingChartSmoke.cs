@@ -53,6 +53,62 @@ public sealed partial class MainWindow
             _analysisCommandLayout.Width = double.NaN;
             checks.Add(new { route = "reading_primary_actions_and_collapsed_analysis_filters", success = true, narrowWidth = 600, wideWidth = 980 });
 
+            await NavigateAsync("kwic");
+            var kwicInputs = SmokeLogicalElements(_analysisPrimaryControls).ToArray();
+            Require(kwicInputs.Contains(_contextSize) && kwicInputs.Contains(_contextUnit),
+                "KWIC context size and unit must be available in the search bar.");
+            foreach (var width in new[] { 600, 980 })
+            {
+                _analysisCommandLayout.Width = width;
+                _analysisCommandLayout.UpdateLayout();
+                await Task.Yield();
+                foreach (var control in new Control[] { _contextSize, _contextUnit })
+                {
+                    var position = control.TransformToVisual(_analysisCommandLayout).TransformPoint(new(0, 0));
+                    Require(control.IsEnabled && control.ActualWidth > 0 && position.X >= 0 &&
+                        position.X + control.ActualWidth <= width + 1 && !string.IsNullOrEmpty(AutomationProperties.GetName(control)),
+                        "The KWIC context controls must fit the search bar and have accessible labels.");
+                }
+            }
+            _analysisCommandLayout.Width = double.NaN;
+            checks.Add(new { route = "kwic_context_controls_in_search_bar", success = true });
+
+            await NavigateAsync("ngram");
+            var sequenceInputs = SmokeLogicalElements(_analysisPrimaryControls).ToArray();
+            Require(sequenceInputs.Contains(_targetScope) && sequenceInputs.Contains(_n) &&
+                sequenceInputs.Contains(_minFrequency) && sequenceInputs.Contains(_minRange) && sequenceInputs.Contains(_rangeUnit),
+                "NGram must show the scope, sequence size and range filters in the same command area.");
+            ShowTableResults(new ResultColumn[] { new("Sequence", 390), new("Frequency", 110) }, new ResultRow[] { new(["red fox", 2L]) });
+            var resultToolbar = (Grid)_rowFilter.Parent;
+            resultToolbar.Width = 900; resultToolbar.UpdateLayout();
+            await Task.Yield();
+            Require(Grid.GetRow(_rowFilter) == 0 && _rowFilter.ActualWidth > 250,
+                "The result filter did not grow into the available toolbar space.");
+            resultToolbar.Width = 560; resultToolbar.UpdateLayout();
+            await Task.Yield();
+            Require(Grid.GetRow(_rowFilter) == 1 && Grid.GetColumnSpan(_rowFilter) == 3 && _rowFilter.ActualWidth > 500,
+                "The result filter did not get a full-width row when the toolbar narrowed.");
+            resultToolbar.Width = double.NaN;
+
+            await NavigateAsync("cluster");
+            var queryInput = (FrameworkElement)_query.Parent;
+            var queryBar = (Grid)queryInput.Parent;
+            var queryControls = SmokeLogicalElements(queryBar).ToArray();
+            Require(queryControls.Contains(_searchMode) && queryControls.Contains(_wholeWord) && queryControls.Contains(_caseSensitive) &&
+                SmokeLogicalElements(_analysisPrimaryControls).Contains(_nodePosition), "The Cluster query controls are not visible in the command area.");
+            queryBar.Width = 980; queryBar.UpdateLayout();
+            await Task.Yield();
+            Require(Grid.GetColumnSpan(queryInput) == 1 && _query.ActualWidth > 340,
+                "The Cluster query did not grow beyond the original fixed width.");
+            queryBar.Width = 550; queryBar.UpdateLayout();
+            await Task.Yield();
+            Require(Grid.GetColumnSpan(queryInput) == 2 && _query.ActualWidth > 500,
+                "The Cluster query did not span the compact bar.");
+            queryBar.Width = double.NaN;
+            checks.Add(new { route = "sequence_search_and_responsive_result_filter", success = true });
+
+            await NavigateAsync("frequency");
+
             SaveDesktopPreferences(_settings with { Theme = "light", ReadingFontSize = 18, ReadingDensity = "compact" });
             CheckReadingContrast();
             ShowTableResults(new ResultColumn[] { new("Rank", 80), new("Word", 180), new("Frequency", 100) }, new ResultRow[] { new([1, "reading sample", 1L]) });

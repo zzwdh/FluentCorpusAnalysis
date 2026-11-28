@@ -1,0 +1,11 @@
+eng/JiebaResource.props
+tools/LexicalModelCompiler/LexicalModelCompiler.csproj
+tools/LexicalModelCompiler/Program.cs
+src/WordZ.Core/Analysis/Data/index.verb.gz
+src/WordZ.Core/Analysis/Data/verb.exc.gz
+src/WordZ.Core/Analysis/Data/index.noun.gz
+src/WordZ.Core/Analysis/Data/noun.exc.gz
+src/WordZ.Core/Analysis/Data/index.adj.gz
+src/WordZ.Core/Analysis/Data/adj.exc.gz
+src/WordZ.Core/Analysis/Data/index.adv.gz
+src/WordZ.Core/Analysis/Data/adv.exc.gz

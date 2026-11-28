@@ -1,5 +1,8 @@
 FluentCorpusAnalysis third-party notices
 
+The native analysis engine includes the Rust standard library. Its copyright and
+dependency notices are included in Licenses/Rust/COPYRIGHT-library.html.
+
 Microsoft .NET and Windows App SDK: Microsoft licenses included with their distributed components.
 Microsoft.Data.Sqlite and SQLitePCLRaw: MIT and the respective bundled SQLite notices.
 PdfPig: Apache-2.0. https://github.com/UglyToad/PdfPig

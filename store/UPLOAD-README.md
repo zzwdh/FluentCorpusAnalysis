@@ -1,5 +1,11 @@
 # FluentCorpusAnalysis · Store 提交说明
 
+## 当前候选版本 26.11.28
+
+本次 x64 候选包名为 `FluentCorpusAnalysis_26.11.28.0_x64.msix`，包含自包含桌面应用和 Rust 分析引擎。包身份及 MakeAppx 的检查结果见同目录 `package-verification.json`。商店更新说明使用同目录中文版与英文版 `release-notes` 文件。
+
+## 历史记录
+
 2026-11-15 起软件名称改为 FluentCorpusAnalysis。新构建使用 `FluentCorpusAnalysis.exe`，新包文件名为 `FluentCorpusAnalysis_<四段版本>_x64.msix`。Store 包身份保持不变；商店产品页名称需在 Partner Center 中同步。
 
 以下保留 0.8.0 历史候选包的构建与验证记录，不代表改名后的新包已生成或通过商店验收。

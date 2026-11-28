@@ -8,6 +8,7 @@ namespace WordZ.App;
 internal sealed class ResponsiveWrapPanel : Panel
 {
     public double Spacing { get; set; } = 10;
+    public bool AlignItemsToBottom { get; set; }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -25,13 +26,33 @@ internal sealed class ResponsiveWrapPanel : Panel
     protected override Size ArrangeOverride(Size finalSize)
     {
         double x = 0, y = 0, rowHeight = 0;
-        foreach (var child in Children)
+        var rowStart = 0;
+        for (var i = 0; i < Children.Count; i++)
         {
-            var size = child.DesiredSize;
-            if (x > 0 && x + size.Width > finalSize.Width) { x = 0; y += rowHeight + Spacing; rowHeight = 0; }
-            child.Arrange(new Rect(x, y, Math.Min(size.Width, finalSize.Width), size.Height));
+            var size = Children[i].DesiredSize;
+            if (x > 0 && x + size.Width > finalSize.Width)
+            {
+                ArrangeRow(rowStart, i);
+                y += rowHeight + Spacing;
+                x = rowHeight = 0;
+                rowStart = i;
+            }
             x += size.Width + Spacing; rowHeight = Math.Max(rowHeight, size.Height);
         }
+        ArrangeRow(rowStart, Children.Count);
         return finalSize;
+
+        void ArrangeRow(int start, int end)
+        {
+            double left = 0;
+            for (var i = start; i < end; i++)
+            {
+                var child = Children[i];
+                var size = child.DesiredSize;
+                var top = AlignItemsToBottom ? y + rowHeight - size.Height : y;
+                child.Arrange(new Rect(left, top, Math.Min(size.Width, finalSize.Width), size.Height));
+                left += size.Width + Spacing;
+            }
+        }
     }
 }

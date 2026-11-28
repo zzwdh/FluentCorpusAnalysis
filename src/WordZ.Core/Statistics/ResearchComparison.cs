@@ -1,4 +1,3 @@
-using System.Numerics;
 using WordZ.Core.Analysis;
 
 namespace WordZ.Core.Statistics;
@@ -89,13 +88,17 @@ public sealed record KeywordComparisonResult(
 /// population. Each row frequency must fit that population. The same source/counting model must be
 /// used on both sides. Zero-sized samples remain visible with null statistics instead of invented p=1.
 /// </summary>
-public static class KeywordComparison
+public static partial class KeywordComparison
 {
     public static KeywordComparisonResult Compare(
         ResearchFrequencyList target,
         ResearchFrequencyList reference,
         KeywordComparisonOptions? options = null,
         CancellationToken cancellationToken = default)
+        => Compare(target, reference, options, cancellationToken, AnalysisBackend.Auto);
+
+    public static KeywordComparisonResult Compare(ResearchFrequencyList target, ResearchFrequencyList reference,
+        KeywordComparisonOptions? options, CancellationToken cancellationToken, AnalysisBackend backend)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(reference);
@@ -110,52 +113,61 @@ public static class KeywordComparison
             throw new ArgumentException("Target and reference lists must use the same source.", nameof(reference));
 
         var candidates = new List<KeywordComparisonRow>();
-        foreach (var item in targetRows.Keys.Union(referenceRows.Keys, StringComparer.Ordinal))
+        var dispersion = options.Likelihood is LikelihoodMeasure.TextDispersion4 or LikelihoodMeasure.TextDispersion2;
+        IEnumerable<(ResearchFrequencyRow? A, ResearchFrequencyRow? B)> EligibleRows()
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            targetRows.TryGetValue(item, out var a);
-            referenceRows.TryGetValue(item, out var b);
-            var targetFrequency = a?.Frequency ?? 0;
-            var referenceFrequency = b?.Frequency ?? 0;
-            var targetRange = a?.DocumentRange ?? 0;
-            var referenceRange = b?.DocumentRange ?? 0;
-            if (targetFrequency == 0 && referenceFrequency == 0)
-                continue;
-            if (Math.Max(targetFrequency, referenceFrequency) < options.MinimumFrequency
-                || Math.Max(targetRange, referenceRange) < options.MinimumRange)
-                continue;
-
-            var frequencyTable = ResearchStatistics.Analyze(
-                targetFrequency, target.Population, referenceFrequency, reference.Population,
-                options.Likelihood is LikelihoodMeasure.TextDispersion4 or LikelihoodMeasure.TextDispersion2
-                    ? LikelihoodMeasure.LogLikelihood4 : options.Likelihood,
-                options.Effect);
-            var likelihoodTable = options.Likelihood is LikelihoodMeasure.TextDispersion4 or LikelihoodMeasure.TextDispersion2
-                ? ResearchStatistics.Analyze(targetRange, target.DocumentCount, referenceRange, reference.DocumentCount,
-                    options.Likelihood, options.Effect)
-                : frequencyTable;
-
-            candidates.Add(new KeywordComparisonRow(
-                (a ?? b)!.Item, targetFrequency, referenceFrequency, targetRange, referenceRange,
-                Normalize(targetFrequency, target.Population, options.NormalizationBase),
-                Normalize(referenceFrequency, reference.Population, options.NormalizationBase),
-                target.HasDocumentRanges ? Normalize(targetRange, target.DocumentCount, 1) : null,
-                reference.HasDocumentRanges ? Normalize(referenceRange, reference.DocumentCount, 1) : null,
-                likelihoodTable.Likelihood, likelihoodTable.PValue, likelihoodTable.PValue,
-                frequencyTable.Effect,
-                ResearchStatistics.Direction(targetFrequency, target.Population, referenceFrequency, reference.Population),
-                likelihoodTable.IsDegenerate, likelihoodTable.HasSmallExpectedCounts)
+            foreach (var item in targetRows.Keys.Union(referenceRows.Keys, StringComparer.Ordinal))
             {
-                TargetSentenceRange = a?.SentenceRange ?? 0,
-                ReferenceSentenceRange = b?.SentenceRange ?? 0,
-                RangeDirection = target.HasDocumentRanges && reference.HasDocumentRanges ? ResearchStatistics.Direction(targetRange, target.DocumentCount, referenceRange, reference.DocumentCount) : null,
-                EffectUsesZeroCorrection = frequencyTable.EffectUsesZeroCorrection,
-                TargetRangeKnown = target.HasDocumentRanges, ReferenceRangeKnown = reference.HasDocumentRanges,
-                TargetSentenceRangeKnown = target.HasSentenceRanges, ReferenceSentenceRangeKnown = reference.HasSentenceRanges,
-                Tokens = (a ?? b)!.Tokens, OpenSlotPositions = (a ?? b)!.OpenSlotPositions
-            });
+                cancellationToken.ThrowIfCancellationRequested();
+                targetRows.TryGetValue(item, out var a);
+                referenceRows.TryGetValue(item, out var b);
+                if (Math.Max(a?.Frequency ?? 0, b?.Frequency ?? 0) >= Math.Max(1, options.MinimumFrequency)
+                    && Math.Max(a?.DocumentRange ?? 0, b?.DocumentRange ?? 0) >= options.MinimumRange)
+                    yield return (a, b);
+            }
+        }
+        foreach (var chunk in EligibleRows().Chunk(128))
+        {
+            var frequencyTables = NativeStatistics.AnalyzeBatch(chunk.Select(pair => new StatisticSample(
+                pair.A?.Frequency ?? 0, target.Population, pair.B?.Frequency ?? 0, reference.Population)).ToArray(),
+                dispersion ? LikelihoodMeasure.LogLikelihood4 : options.Likelihood, options.Effect, backend, cancellationToken);
+            var likelihoodTables = dispersion ? NativeStatistics.AnalyzeBatch(chunk.Select(pair => new StatisticSample(
+                pair.A?.DocumentRange ?? 0, target.DocumentCount, pair.B?.DocumentRange ?? 0, reference.DocumentCount)).ToArray(),
+                options.Likelihood, options.Effect, backend, cancellationToken) : frequencyTables;
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                var (a, b) = chunk[index];
+                var targetFrequency = a?.Frequency ?? 0;
+                var referenceFrequency = b?.Frequency ?? 0;
+                var targetRange = a?.DocumentRange ?? 0;
+                var referenceRange = b?.DocumentRange ?? 0;
+                var frequencyTable = frequencyTables[index];
+                var likelihoodTable = likelihoodTables[index];
+
+                candidates.Add(new KeywordComparisonRow(
+                    (a ?? b)!.Item, targetFrequency, referenceFrequency, targetRange, referenceRange,
+                    Normalize(targetFrequency, target.Population, options.NormalizationBase),
+                    Normalize(referenceFrequency, reference.Population, options.NormalizationBase),
+                    target.HasDocumentRanges ? Normalize(targetRange, target.DocumentCount, 1) : null,
+                    reference.HasDocumentRanges ? Normalize(referenceRange, reference.DocumentCount, 1) : null,
+                    likelihoodTable.Likelihood, likelihoodTable.PValue, likelihoodTable.PValue,
+                    frequencyTable.Effect,
+                    ResearchStatistics.Direction(targetFrequency, target.Population, referenceFrequency, reference.Population),
+                    likelihoodTable.IsDegenerate, likelihoodTable.HasSmallExpectedCounts)
+                {
+                    TargetSentenceRange = a?.SentenceRange ?? 0,
+                    ReferenceSentenceRange = b?.SentenceRange ?? 0,
+                    RangeDirection = target.HasDocumentRanges && reference.HasDocumentRanges ? ResearchStatistics.Direction(targetRange, target.DocumentCount, referenceRange, reference.DocumentCount) : null,
+                    EffectUsesZeroCorrection = frequencyTable.EffectUsesZeroCorrection,
+                    TargetRangeKnown = target.HasDocumentRanges, ReferenceRangeKnown = reference.HasDocumentRanges,
+                    TargetSentenceRangeKnown = target.HasSentenceRanges, ReferenceSentenceRangeKnown = reference.HasSentenceRanges,
+                    Tokens = (a ?? b)!.Tokens, OpenSlotPositions = (a ?? b)!.OpenSlotPositions
+                });
+            }
         }
 
+        if (candidates.Count >= 128 && NativeAnalysisEngine.ShouldUse(backend)
+            && SelectNative(candidates, options, cancellationToken) is { } ranked) return ranked;
         var testedCount = candidates.Count(row => row.RawPValue.HasValue);
         IEnumerable<KeywordComparisonRow> selected = candidates.Select(row => row with
         {
@@ -276,14 +288,20 @@ public static class ResearchStatistics
         long targetCount, long targetPopulation, long referenceCount, long referencePopulation,
         LikelihoodMeasure likelihood = LikelihoodMeasure.LogLikelihood4,
         EffectMeasure effect = EffectMeasure.LogRatio)
+        => Analyze(targetCount, targetPopulation, referenceCount, referencePopulation, likelihood, effect, AnalysisBackend.Auto);
+
+    public static ResearchStatisticResult Analyze(long targetCount, long targetPopulation, long referenceCount, long referencePopulation,
+        LikelihoodMeasure likelihood, EffectMeasure effect, AnalysisBackend backend)
     {
         if (targetPopulation < 0 || referencePopulation < 0 || targetCount < 0 || referenceCount < 0
             || targetCount > targetPopulation || referenceCount > referencePopulation)
             throw new ArgumentOutOfRangeException(nameof(targetCount), "Counts must fit nonnegative populations.");
         if (!Enum.IsDefined(likelihood) || !Enum.IsDefined(effect))
             throw new ArgumentOutOfRangeException(nameof(likelihood), "Unknown statistic.");
+        if (NativeAnalysisEngine.ShouldUse(backend))
+            return NativeStatistics.AnalyzeOne(new(targetCount, targetPopulation, referenceCount, referencePopulation), likelihood, effect);
         var table = ContingencyTable.Analyze(targetCount, targetPopulation - targetCount,
-            referenceCount, referencePopulation - referenceCount);
+            referenceCount, referencePopulation - referenceCount, false, AnalysisBackend.Managed);
         if (targetPopulation == 0 || referencePopulation == 0 || (targetCount == 0 && referenceCount == 0))
             return new ResearchStatisticResult(null, null, null, true, table.HasSmallExpectedCounts, false);
         var statistic = likelihood switch
@@ -322,7 +340,7 @@ public static class ResearchStatistics
     {
         if (targetPopulation == 0 || referencePopulation == 0)
             return null;
-        var difference = ((BigInteger)target * referencePopulation).CompareTo((BigInteger)reference * targetPopulation);
+        var difference = ((Int128)target * referencePopulation).CompareTo((Int128)reference * targetPopulation);
         return difference == 0 ? CorpusDirection.Equal : difference > 0 ? CorpusDirection.Target : CorpusDirection.Reference;
     }
 }
@@ -330,6 +348,24 @@ public static class ResearchStatistics
 /// <summary>Association uses unique window-token exposures and a corpus frequency, never repeated raw windows.</summary>
 public static class ResearchAssociation
 {
+    public static ResearchStatisticResult[] AnalyzeCandidates(IReadOnlyList<ResearchCollocateCandidate> candidates,
+        long uniqueExposureTokens, long corpusPopulation, LikelihoodMeasure likelihood, EffectMeasure effect,
+        AnalysisBackend backend, CancellationToken cancellationToken)
+    {
+        if (candidates.Count == 0) return [];
+        if (likelihood is LikelihoodMeasure.TextDispersion4 or LikelihoodMeasure.TextDispersion2)
+            throw new ArgumentException("Text dispersion requires document-presence counts.", nameof(likelihood));
+        if (!Enum.IsDefined(likelihood) || !Enum.IsDefined(effect)) throw new ArgumentOutOfRangeException(nameof(likelihood));
+        var samples = new StatisticSample[candidates.Count];
+        for (var i = 0; i < samples.Length; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var row = candidates[i];
+            samples[i] = Sample(row.UniqueWindowFrequency, uniqueExposureTokens, row.CorpusFrequency, corpusPopulation);
+        }
+        return NativeStatistics.AnalyzeBatch(samples, likelihood, effect, backend, cancellationToken);
+    }
+
     public static ResearchStatisticResult Analyze(
         long joint, long uniqueExposureTokens, long corpusFrequency, long corpusPopulation,
         LikelihoodMeasure likelihood = LikelihoodMeasure.LogLikelihood4,
@@ -337,12 +373,17 @@ public static class ResearchAssociation
     {
         if (likelihood is LikelihoodMeasure.TextDispersion4 or LikelihoodMeasure.TextDispersion2)
             throw new ArgumentException("Text dispersion requires document-presence counts.", nameof(likelihood));
+        var sample = Sample(joint, uniqueExposureTokens, corpusFrequency, corpusPopulation);
+        return ResearchStatistics.Analyze(sample.A, sample.Target, sample.C, sample.Reference, likelihood, effect);
+    }
+
+    private static StatisticSample Sample(long joint, long uniqueExposureTokens, long corpusFrequency, long corpusPopulation)
+    {
         if (corpusPopulation < 0 || uniqueExposureTokens < 0 || uniqueExposureTokens > corpusPopulation
             || corpusFrequency < 0 || corpusFrequency > corpusPopulation || joint < 0
             || joint > uniqueExposureTokens || joint > corpusFrequency
             || corpusFrequency - joint > corpusPopulation - uniqueExposureTokens)
             throw new ArgumentOutOfRangeException(nameof(joint), "The unique-exposure contingency table must have nonnegative cells.");
-        return ResearchStatistics.Analyze(joint, uniqueExposureTokens,
-            corpusFrequency - joint, corpusPopulation - uniqueExposureTokens, likelihood, effect);
+        return new(joint, uniqueExposureTokens, corpusFrequency - joint, corpusPopulation - uniqueExposureTokens);
     }
 }

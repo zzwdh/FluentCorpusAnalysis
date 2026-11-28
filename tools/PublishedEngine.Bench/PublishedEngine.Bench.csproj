@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="WordZ.Core" HintPath="$(BaselinePublication)/WordZ.Core.dll" Private="false" />
+    <Reference Include="WordZ.Application" HintPath="$(BaselinePublication)/WordZ.Application.dll" Private="false" />
+  </ItemGroup>
+</Project>

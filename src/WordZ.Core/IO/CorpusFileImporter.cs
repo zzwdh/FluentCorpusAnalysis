@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using WordZ.Core.Analysis;
 using System.Text;
 using System.Xml;
 using UglyToad.PdfPig;
@@ -6,7 +7,10 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace WordZ.Core.IO;
 
-public sealed record ImportedText(string Name, string Text, string SourcePath, string EncodingName);
+public sealed record ImportedText(string Name, string Text, string SourcePath, string EncodingName)
+{
+    internal ImportFacts? Facts { get; init; }
+}
 
 /// <summary>Read-only extraction. Source files are never changed or moved.</summary>
 public static class CorpusFileImporter
@@ -39,9 +43,16 @@ public static class CorpusFileImporter
         cancellationToken.ThrowIfCancellationRequested();
 
         var extension = info.Extension.ToLowerInvariant();
+        (string Text, string Encoding, ImportFacts? Facts) txt = default;
+        if (extension == ".txt")
+        {
+            txt = await ReadTextAsync(path, encodingName, cancellationToken).ConfigureAwait(false);
+            if (txt.Facts is not null)
+                return new ImportedText(info.Name, txt.Text, path, txt.Encoding) { Facts = txt.Facts };
+        }
         var (text, encoding) = extension switch
         {
-            ".txt" => await ReadTextAsync(path, encodingName, cancellationToken).ConfigureAwait(false),
+            ".txt" => (txt.Text!, txt.Encoding!),
             ".docx" => (await ReadDocxAsync(path, cancellationToken).ConfigureAwait(false), "DOCX XML"),
             ".pdf" => (await Task.Run(() => ReadPdf(path, cancellationToken), cancellationToken).ConfigureAwait(false), "PDF text"),
             _ => throw new NotSupportedException()
@@ -49,7 +60,7 @@ public static class CorpusFileImporter
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(text))
             throw new InvalidDataException(extension == ".pdf"
-                ? global::WordZ.Core.CoreText.Text("此 PDF 未检测到可提取文字。当前版本支持文本型 PDF，扫描图片需要先进行 OCR。", "No extractable text was found in this PDF. This version supports text-based PDFs. Run OCR on scanned pages first.")
+                ? global::WordZ.Core.CoreText.Text("此 PDF 缺少可提取文字。扫描件可先运行 OCR，再导入处理后的 PDF。", "This PDF has no extractable text. For scanned documents, run OCR before importing the resulting PDF.")
                 : global::WordZ.Core.CoreText.Text("文件中没有可分析的正文。", "The file contains no text to analyze."));
         if (Encoding.UTF8.GetByteCount(text) > MaximumFileBytes)
             throw new InvalidDataException(global::WordZ.Core.CoreText.Text("提取后的正文超过 200 MiB，请拆分后导入。", "The extracted text exceeds 200 MiB. Split the document before importing."));
@@ -57,27 +68,42 @@ public static class CorpusFileImporter
         return new ImportedText(info.Name, text, path, encoding);
     }
 
-    private static async Task<(string Text, string Encoding)> ReadTextAsync(
+    private static async Task<(string Text, string Encoding, ImportFacts? Facts)> ReadTextAsync(
         string path, string? encodingName, CancellationToken cancellationToken)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var sample = new byte[8192];
-        var length = await stream.ReadAsync(sample, cancellationToken).ConfigureAwait(false);
+        var length = await stream.ReadAtLeastAsync(sample, sample.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
         var encoding = string.IsNullOrWhiteSpace(encodingName)
             ? DetectEncoding(sample.AsSpan(0, length))
             : Encoding.GetEncoding(encodingName, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
         stream.Position = 0;
+        async Task<(string, string, ImportFacts?)> DecodeAsync(Encoding selected)
+        {
+            if (NativeAnalysisEngine.ShouldUse(AnalysisBackend.Auto))
+            {
+                var bom = 0;
+                if (selected.CodePage == Encoding.UTF8.CodePage)
+                {
+                    // Match StreamReader preamble handling and the importer's removal of one leading BOM.
+                    if (selected.Preamble.Length != 0 && sample.AsSpan(0, length).StartsWith(selected.Preamble)) bom = selected.Preamble.Length;
+                    if (sample.AsSpan(bom, length - bom).StartsWith("\uFEFF"u8)) bom += 3;
+                }
+                var facts = await NativeImportReader.ReadAsync(stream, selected, bom, cancellationToken).ConfigureAwait(false);
+                return (facts.Source, selected.WebName, facts);
+            }
+            return (await ReadLimitedAsync(stream, selected, cancellationToken).ConfigureAwait(false), selected.WebName, null);
+        }
         try
         {
-            var text = await ReadLimitedAsync(stream, encoding, cancellationToken).ConfigureAwait(false);
-            return (text, encoding.WebName);
+            return await DecodeAsync(encoding).ConfigureAwait(false);
         }
         catch (DecoderFallbackException) when (string.IsNullOrWhiteSpace(encodingName) && encoding.CodePage == Encoding.UTF8.CodePage)
         {
             stream.Position = 0;
             encoding = Encoding.GetEncoding("GB18030", EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-            return (await ReadLimitedAsync(stream, encoding, cancellationToken).ConfigureAwait(false), encoding.WebName);
+            return await DecodeAsync(encoding).ConfigureAwait(false);
         }
     }
 
@@ -203,7 +229,7 @@ public static class CorpusFileImporter
         var controls = 0;
         foreach (var character in text)
         {
-            if (character == '\0') throw new InvalidDataException(global::WordZ.Core.CoreText.Text("文件包含零字节，可能不是文本，或需要指定正确编码。", "The file contains null bytes. It may not be text, or may require the correct encoding."));
+            if (character == '\0') throw new InvalidDataException(global::WordZ.Core.CoreText.Text("解码后的内容含有空字符。请选择文本文件并核对编码。", "The decoded content contains null characters. Select a text file and check its encoding."));
             if (char.IsControl(character) && character is not '\r' and not '\n' and not '\t' and not '\f') controls++;
         }
         if (controls > Math.Max(8, text.Length / 100))

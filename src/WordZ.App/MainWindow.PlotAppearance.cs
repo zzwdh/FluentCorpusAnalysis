@@ -19,7 +19,7 @@ public sealed partial class MainWindow
         try { _plotPreferences.Save(_dataDirectory); _plotPreferencesSaveFailed = false; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (!_plotPreferencesSaveFailed) Notify(L("图表样式已应用，但无法保存到本地。", "The chart style is applied, but could not be saved locally."));
+            if (!_plotPreferencesSaveFailed) Notify(L("图表样式保存失败。新样式在本次运行中有效。", "Could not save the chart style. The new style applies for this session."));
             _plotPreferencesSaveFailed = true;
         }
         RefreshPlot();

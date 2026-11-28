@@ -1,12 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../eng/JiebaResource.props" />
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NativeEngineEnabled Condition="'$(NativeEngineEnabled)' == '' and '$(OS)' == 'Windows_NT' and ('$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and '$(NETCoreSdkRuntimeIdentifier)' == 'win-x64'))">true</NativeEngineEnabled>
+    <NativeEngineRoot>$(MSBuildThisFileDirectory)..\..\</NativeEngineRoot>
+    <NativeRustTarget Condition="'$(NativeRustTarget)' == '' and Exists('$(NativeEngineRoot)work\rust-tools\portable\bin\cargo.exe')">x86_64-pc-windows-gnu</NativeRustTarget>
+    <NativeRustTarget Condition="'$(NativeRustTarget)' == ''">x86_64-pc-windows-msvc</NativeRustTarget>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Faithlife.JiebaNet.Segmenter" Version="0.1.1" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
   </ItemGroup>
+  <ItemGroup Condition="'$(NativeEngineEnabled)' == 'true'">
+    <None Include="$(NativeEngineRoot)work\rust-build\$(NativeRustTarget)\release\fluent_corpus_engine.dll"
+          Link="fluent_corpus_engine.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(NativeEngineRoot)work\rust-build\$(NativeRustTarget)\release\COPYRIGHT-library.html"
+          Link="Licenses\Rust\COPYRIGHT-library.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CompileRustAnalysisEngine" BeforeTargets="PrepareForBuild" Condition="'$(NativeEngineEnabled)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="pwsh -NoProfile -File &quot;$(NativeEngineRoot)eng\BuildRustEngine.ps1&quot; -Target $(NativeRustTarget)" />
+  </Target>
   <ItemGroup>
     <EmbeddedResource Include="Analysis\Data\index.*.gz;Analysis\Data\*.exc.gz" />
   </ItemGroup>
